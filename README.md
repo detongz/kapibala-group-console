@@ -56,15 +56,18 @@ npm run dev
 npm run build
 npm test
 npm run integration
+npm run demo:recovery
 npx playwright-core install chromium
 npm run e2e
 ```
+
+请先执行 `npm run build`，集成测试会用 `dist/` 验证生产模式首页、登录和 WebSocket。媒体用例从本地模拟网关下载附件，检查运行中群组保护、清库失败时保留文件，以及重启后清理过期附件和孤立文件。Anthropic 协议单测使用本机 HTTP 模拟服务，无需真实模型密钥。
 
 ### C3 Playwright 端到端场景
 
 在连接专用测试库的终端中运行上面的 Chromium 安装命令和 `npm run e2e`。已有兼容浏览器时可跳过安装，使用 `CHROMIUM_PATH=/path/to/chromium npm run e2e`。测试进程读取当前 shell 的数据库环境变量，需有创建临时 schema 的权限。请勿连接真实业务库。
 
-`npm run e2e` 自动设置 `RUN_E2E=1`，执行 `server/integration.ts` 的集成场景并启动无头 Chromium。脚本创建模拟群和运行记录，用 viewer 登录、打开群、选择运行记录，检查步骤详情中的错误码和原始响应。后续场景覆盖断网补发、管理员序列预检和发送。脚本使用本机模拟网关与 Agent，无需在线模型密钥，结束后清理临时 schema 和模拟文件。
+`npm run e2e` 自动设置 `RUN_E2E=1`，执行 `server/integration.ts` 的集成场景并启动无头 Chromium。脚本创建模拟群和运行记录，用 viewer 登录、打开群、选择运行记录，检查步骤详情中的错误码和原始响应。后续场景覆盖断网补发、管理员序列预检和发送。公网模式下，浏览器用临时访问密钥完成一次登录验证，再发送消息、模拟客户提问并查看自动回复的工具记录，检查全程没有第二次挑战。脚本使用本机模拟网关与 Agent，无需在线模型密钥，结束后清理临时 schema 和模拟文件。
 
 ## 范围
 

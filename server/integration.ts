@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { Client } from 'pg'
 import { spawn, execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { copyFile, mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import WebSocket from 'ws'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -32,6 +33,11 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
     MOCK_PORT: String(port + 1),
     MOCK_FILE: join(dir, 'mock.json'),
     MEDIA_DIR: join(dir, 'media'),
+    MEDIA_RETENTION_DAYS: '30',
+    DISABLE_DEFAULT_AUTH: '0',
+    PUBLIC_BOT_GUARD: '0',
+    TURNSTILE_SITE_KEY: '',
+    TURNSTILE_SECRET_KEY: '',
     AGENT_URL: '',
     GATEWAY_URL: '',
   }
@@ -53,8 +59,8 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
     await rm(dir, { recursive: true, force: true })
   })
   for (let i = 0; i < 2; i++) execFileSync(process.execPath, ['server/store.ts'], { env })
-  async function start() {
-    app = spawn(process.execPath, ['server/dev.ts'], { env, stdio: 'inherit' })
+  async function start(overrides: NodeJS.ProcessEnv = {}) {
+    app = spawn(process.execPath, ['server/dev.ts'], { env: { ...env, ...overrides }, stdio: 'inherit' })
     await until(
       () =>
         fetch(base + '/api/health')
@@ -72,7 +78,7 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
       body: JSON.stringify(body),
     })
     const value: any = await r.json()
-    assert.ok(want ? r.status === want : r.ok, path + ' ' + r.status + ' ' + JSON.stringify(value))
+    assert.ok(want ? r.status === want : r.ok, path + ' ' + r.status + ' ' + JSON.stringify(value.error))
     return value
   }
   const login = async (username: string) => {
@@ -472,4 +478,146 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
   )
   await call('auth/logout', {})
   await call('accounts', undefined, 'GET', 401)
+
+  await t.test('C1 · media survives active runs and failed commits, then expires on startup', async (sub) => {
+    await login('admin')
+    await call(g, { agentEnabled: false }, 'PATCH')
+    const text = '[media] retention'
+    await call(g + '/simulate', { text })
+    const attachment = async () => (await list()).find(m => m.text === text)
+    const { localFilePath: path, msgId } = await until(attachment, m => !!m?.localFilePath)
+    assert.equal(dirname(path), env.MEDIA_DIR)
+    assert.equal(await readFile(path, 'utf8'), 'Sample attachment\n')
+    await stop()
+
+    // Run the sweeper in isolation against the same disposable schema, without a live agent.
+    for (const name of ['PGOPTIONS', 'MEDIA_DIR', 'MEDIA_RETENTION_DAYS'] as const) {
+      const previous = process.env[name]
+      process.env[name] = env[name]
+      sub.after(() => {
+        if (previous === undefined) delete process.env[name]
+        else process.env[name] = previous
+      })
+    }
+    const { pool, read, tx } = await import('./store.ts')
+    sub.after(async () => { await pool.end() })
+    assert.equal((await pool.query('SELECT current_schema() AS name')).rows[0].name, schema)
+    const { cleanupMedia } = await import('./media.ts')
+    const persisted = () => read(s => Object.values<any>(s.messages).find(m => m.msgId === msgId))
+    assert.equal((await persisted()).localFilePath, path)
+    const old = new Date(Date.now() - 31 * 86400000)
+    await utimes(path, old, old)
+    await tx(s => { s.runs.guard = { id: 'guard', groupId: job.groupId, status: 'running' } })
+    assert.equal(await cleanupMedia(), 0)
+    assert.equal((await persisted()).localFilePath, path)
+    assert.equal(await readFile(path, 'utf8'), 'Sample attachment\n')
+    await tx(s => { delete s.runs.guard })
+
+    // If detaching a reference cannot commit, unlink must not have happened.
+    await pool.query('ALTER TABLE console_state ADD CONSTRAINT reject_cleanup CHECK (false) NOT VALID')
+    try {
+      await assert.rejects(cleanupMedia(), { code: '23514', constraint: 'reject_cleanup' })
+      assert.equal((await persisted()).localFilePath, path)
+      assert.equal(await readFile(path, 'utf8'), 'Sample attachment\n')
+    } finally {
+      await pool.query('ALTER TABLE console_state DROP CONSTRAINT reject_cleanup')
+    }
+    const namespace = await read(s => s.mediaNamespace)
+    const orphan = join(env.MEDIA_DIR, 'kapibala-' + namespace + '-' + randomUUID() + '.media')
+    await copyFile(path, orphan)
+    await utimes(orphan, old, old)
+    await start()
+    await until(attachment, m => m?.localFilePath === null)
+    assert.equal((await persisted()).mediaState, 'expired')
+    for (const file of [path, orphan])
+      await until(() => stat(file).catch((e: NodeJS.ErrnoException) => e.code), code => code === 'ENOENT')
+  })
+
+  const accessKey = randomBytes(32).toString('hex')
+  const solve = (question: string) => {
+    const [a, b] = question.split(' + ').map(Number)
+    return a + b
+  }
+  await t.test('Public mode · production assets, login-only verification, WebSocket and automatic tools', async () => {
+    await stop()
+    await start({
+      NODE_ENV: 'production', DISABLE_DEFAULT_AUTH: '1', DEMO_ACCESS_KEY: accessKey, PUBLIC_BOT_GUARD: '1',
+    })
+    const home = await fetch(base)
+    assert.equal(home.status, 200)
+    assert.equal(await home.text(), await readFile(new URL('../dist/index.html', import.meta.url), 'utf8'))
+    assert.deepEqual(await call('auth/config'), { accessKeyMode: true, botGuardEnabled: true, turnstileSiteKey: null })
+    await call('accounts', undefined, 'GET', 401)
+    token = ''
+    const proof = async () => {
+      const path = 'bot-guard/challenge'
+      const puzzle = await call(path)
+      return (await call(path, { token: puzzle.token, answer: solve(puzzle.question) })).token
+    }
+    const login = 'auth/login'
+    const refused = await call(login, { accessKey }, 'POST', 403)
+    assert.equal(refused.error.code, 'BOT_VERIFICATION_REQUIRED')
+    await call(login, { username: 'admin', password: 'admin', botGuardToken: await proof() }, 'POST', 401)
+    const credentials = { accessKey, botGuardToken: await proof() }
+    token = (await call(login, credentials)).accessToken
+    assert.equal((await call(login, credentials, 'POST', 403)).error.code, 'BOT_VERIFICATION_REQUIRED')
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws')
+    try {
+      const signal = AbortSignal.timeout(5000)
+      await once(ws, 'open', { signal })
+      const reply = once(ws, 'message', { signal })
+      ws.send(JSON.stringify({ type: 'auth', accessToken: token }))
+      const frame = JSON.parse(String((await reply)[0]))
+      assert.equal(frame.type, 'auth')
+      assert.equal(frame.success, true)
+    } finally {
+      ws.terminate()
+    }
+    await call(g, { agentEnabled: true }, 'PATCH')
+    await stage(await send('public manual'), 'sent')
+    const run = await simulate('public inbound')
+    assert.equal(run.status, 'finished')
+    assert.deepEqual(run.steps.filter((s: any) => s.kind === 'tool_use').map((s: any) => s.name),
+      ['get_recent_messages', 'send_message'])
+    await until(list, rows => rows.some(m => m.isOwn && m.text.includes('public inbound') && m.deliveryStatus === 'sent'))
+    await call('auth/logout', {})
+  })
+
+  if (process.env.RUN_E2E === '1')
+    await t.test('Public console · one login challenge covers chat and an automatic reply', async () => {
+      const { chromium } = await import('playwright-core')
+      const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })
+      try {
+        const p = await browser.newPage()
+        p.setDefaultTimeout(6000)
+        let challenges = 0
+        p.on('request', req => {
+          if (req.method() === 'GET' && req.url().endsWith('/api/bot-guard/challenge')) challenges++
+        })
+        const click = (name: string) => p.getByRole('button', { name, exact: true }).click()
+        await p.goto(base)
+        await p.locator('input[type=password]').fill(accessKey)
+        const question = (await p.locator('.guard-options span').innerText()).split(' =')[0]
+        await click(String(solve(question)))
+        await click('登录')
+        await click('群组')
+        await p.locator('.conv-item').filter({ hasText: 'public inbound' }).first().click()
+        const compose = async (text: string) => {
+          await p.locator('#chatTextarea').fill(text)
+          await p.locator('#sendMsgBtn').click()
+          await p.locator('.grp-msg-bubble').filter({ hasText: text }).first().waitFor()
+        }
+        await compose('manual from browser')
+        await click('客户提问')
+        await compose('question from browser')
+        await p.locator('.grp-msg-bubble').filter({ hasText: '收到：question from browser' }).waitFor()
+        await click('运行记录')
+        await p.locator('.grp-run-item').first().click()
+        await p.locator('.grp-steps-list').waitFor()
+        assert.equal(await p.locator('.guard-card').count(), 0)
+        assert.equal(challenges, 1)
+      } finally {
+        await browser.close()
+      }
+    })
 })

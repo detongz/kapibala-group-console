@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { tools } from './agent.ts'
-import { service, functions, history, translate, audit } from './llm.ts'
+import { service, functions, history, translate, audit, modelConfig } from './llm.ts'
 import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 const first = {
   role: 'user',
@@ -103,4 +104,70 @@ test('independent HTTP service round-trips native tool calls with an offline mod
     server.close()
     provider.close()
   }
+})
+
+test('Anthropic Messages preserves tool IDs and returns one decision through a prefixed endpoint', async (t) => {
+  const use = { type: 'tool_use', name: 'get_recent_messages', id: 'toolu_local', input: { limit: 4 } }
+  const text = (text: string) => ({ type: 'text', text })
+  const received: any[] = []
+  const replies = [
+    { stop_reason: 'tool_use', content: [text('Checking'), use] },
+    { stop_reason: 'end_turn', content: [text('One'), text('Two')] },
+    { stop_reason: 'tool_use', content: [use, { ...use, id: 'second' }] },
+    { stop_reason: 'max_tokens', content: [text('Incomplete')] },
+  ]
+  const provider = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    received.push({ method: req.method, path: req.url, headers: req.headers, body: JSON.parse(raw) })
+    const reply = replies.shift()
+    if (!reply) res.writeHead(503)
+    res.end(JSON.stringify(reply ?? { error: 'private upstream details' }))
+  })
+  provider.listen(0, '127.0.0.1')
+  t.after(() => { provider.close() })
+  await once(provider, 'listening')
+  const addr = (s: any) => 'http://127.0.0.1:' + s.address().port
+  const cfg = modelConfig({
+    ANTHROPIC_BASE_URL: addr(provider) + '/coding/v1/',
+    ANTHROPIC_API_KEY: randomUUID(),
+    ANTHROPIC_MODEL: 'fixture',
+  })
+  assert.equal(cfg.provider, 'anthropic')
+  const server = service(cfg)
+  server.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  async function turn(messages: object[], status = 200) {
+    const res = await fetch(addr(server) + '/agent/turn', {
+      method: 'POST',
+      body: JSON.stringify({ runId: 'local', tools, messages }),
+    })
+    assert.equal(res.status, status)
+    return res.json()
+  }
+  assert.deepEqual(await turn([first]), { stop_reason: 'tool_use', content: [use] })
+  const { method, path, headers, body } = received[0]
+  assert.equal(method, 'POST')
+  assert.equal(path, '/coding/v1/messages')
+  assert.equal(headers['anthropic-version'], '2023-06-01')
+  assert.equal(headers['x-api-key'], cfg.key)
+  assert.equal(headers['content-type'], 'application/json')
+  assert.equal(headers.authorization, undefined)
+  assert.equal(body.model, 'fixture')
+  assert.ok(body.system.length)
+  assert.deepEqual(body.tools, tools)
+  assert.deepEqual(body.messages, [first])
+  const history = (id: string) => [
+    first,
+    { role: 'assistant', content: [use] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: '{}', is_error: true }] },
+  ]
+  assert.deepEqual(await turn(history('wrong'), 400), { code: 'INVALID_MESSAGES' })
+  assert.equal(received.length, 1)
+  assert.deepEqual(await turn(history(use.id)), { stop_reason: 'end_turn', content: [text('One\nTwo')] })
+  assert.deepEqual(received[1].body.messages, history(use.id))
+  for (const scenario of ['multiple calls', 'truncation', 'upstream 503'])
+    assert.deepEqual(await turn([first], 502), { code: 'MODEL_UNAVAILABLE' }, scenario)
+  assert.equal(received.length, 5)
 })
