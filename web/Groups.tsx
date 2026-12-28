@@ -1194,6 +1194,25 @@ export default function Groups(props: Props) {
                         ? '已开启自动回复。可在运行记录中查看每一步。'
                         : '自动回复已关，仅会收到来信。'}
                     </small>
+                    {(import.meta as any).env.VITE_OPT_IN === '1' && (
+                      <>
+                        <small>Agent 真实模型 · 仅以下三条原样提交给模型。修改后使用模拟回复。</small>
+                        <div className="examples">
+                          {[
+                            [
+                              '询价',
+                              '[AI] We need twelve product videos for a campaign. Can you guarantee results and give a fixed quote?',
+                            ],
+                            ['结束对话', '[AI] Thanks, no follow-up needed. Please close this conversation.'],
+                            ['搜索排名', '[AI] 你们能保证我的网站一周排到第一吗？'],
+                          ].map(([label, msg]) => (
+                            <button key={label} className="btn" onClick={() => simulate(msg)}>
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
                     <div className="examples">
                       {[
                         ['普通咨询', '请问明天的活动几点开始？'],
