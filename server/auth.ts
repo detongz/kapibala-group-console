@@ -1,8 +1,16 @@
-import {randomBytes,randomUUID,createHash} from 'node:crypto'
+import {randomBytes,randomUUID,createHash,createHmac,timingSafeEqual} from 'node:crypto'
 import type {IncomingMessage,ServerResponse} from 'node:http'
 import {pool,fail} from './store.ts'
 
-const hash=(v:string)=>createHash('sha256').update(v).digest('hex')
+export const accessKeyMode=process.env.DISABLE_DEFAULT_AUTH==='1'
+const accessKey=(process.env.DEMO_ACCESS_KEY || process.env.PUBLIC_ACCESS_KEY || '').trim()
+if(accessKeyMode && (!accessKey || ['admin','viewer'].includes(accessKey)))
+  throw Error('Set a dedicated DEMO_ACCESS_KEY before disabling default authentication')
+const digest=(value:string)=>createHash('sha256').update(value).digest()
+// Separate public sessions from local sessions and invalidate them on key rotation.
+const hash=(v:string)=>accessKeyMode
+  ? createHmac('sha256',accessKey).update(v).digest('hex')
+  : digest(v).toString('hex')
 const secret=()=>randomBytes(32).toString('hex')
 export const bearer=(req:IncomingMessage)=>req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/i)?.[1]??''
 export async function who(token:string){
@@ -20,8 +28,11 @@ export async function auth(action:string,body:any,req:IncomingMessage,res:Server
     return {ok:true}
   }
   if(action==='login'){
-    const {username,password}=body
-    if(!['admin','viewer'].includes(username)||username!==password)fail(401,'UNAUTHORIZED')
+    const username=accessKeyMode?'admin':body.username
+    if(accessKeyMode){
+      if(typeof body.accessKey!=='string'||!timingSafeEqual(digest(body.accessKey),digest(accessKey)))
+        fail(401,'UNAUTHORIZED')
+    }else if(!['admin','viewer'].includes(username)||username!==body.password)fail(401,'UNAUTHORIZED')
     const sid=randomUUID(),fresh=sid+'.'+secret()
     await pool.query(`INSERT INTO console_sessions VALUES ($1,$2,$3,now()+interval '15 minutes',$4,now()+interval '7 days')`,[sid,username,hash(accessToken),hash(fresh)])
     cookie(fresh)

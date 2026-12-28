@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import type { ReactNode } from 'react'
 import Sequences from './Sequences.tsx'
+import { useGuard } from './BotGuard.tsx'
 import './groups.css'
 
 type Account = { id: string; status: string; platformUserId: string | null; rateLimitedUntil: string | null }
@@ -61,6 +62,7 @@ type Step = {
 }
 type Run = {
   id: string
+  approval?: { id: string, name: string, input: unknown, expiresAt: string }
   status: string
   endReason: string
   summary: string
@@ -71,7 +73,7 @@ type Props = {
   accounts: Account[]
   viewer: boolean
   version: number
-  api: (path: string, method?: string, body?: unknown) => Promise<any>
+  api: (path: string, method?: string, body?: unknown, proof?: string) => Promise<any>
   refresh: () => void
   logout: () => void
   act: (a: Account, to: string) => void
@@ -103,6 +105,7 @@ const phases: Record<string, string> = {
   cancelled: '已停止',
 }
 const names: Record<string, string> = {
+  start_run: '处理外部来信',
   get_recent_messages: '查看最近消息',
   send_message: '发送消息',
   kick_user: '移除成员',
@@ -111,6 +114,7 @@ const names: Record<string, string> = {
   final: '结束运行',
 }
 const execStates: Record<string, { label: string; tone: 'ok' | 'info' | 'warn' | 'blocked' | 'muted' }> = {
+  awaiting_verification: { label: '等待人机验证', tone: 'warn' },
   pending: { label: '等待执行', tone: 'info' },
   auditing: { label: '审核中', tone: 'info' },
   queued: { label: '排队发送中', tone: 'info' },
@@ -647,6 +651,8 @@ export default function Groups(props: Props) {
   const asking = askingIn === id && !!id && writable
   const draftKey = id + '/' + (asking ? 'customer' : from),
     draft = drafts[draftKey] || ''
+  const guard = useGuard(draftKey)
+  const awaiting = runs.find(run => run.id === group?.activeAgentRunId && run.approval)
   const canSend =
     writable &&
     (asking
@@ -806,7 +812,7 @@ export default function Groups(props: Props) {
       }
     }
   }
-  async function submit(task: string, path: string, body: unknown, method = 'POST') {
+  async function submit(task: string, path: string, body: unknown, method = 'POST', proof?: string) {
     if (viewer || busy || submittingRef.current) return
     const targetId = id
     const targetDraftKey = draftKey
@@ -815,7 +821,7 @@ export default function Groups(props: Props) {
     work(task)
     warn('')
     try {
-      const res = await api(path, method, body)
+      const res = await api(path, method, body, proof)
       if (unmountedRef.current) return
       if (res?.jobId) {
         let job
@@ -856,10 +862,10 @@ export default function Groups(props: Props) {
     }
   }
   function send() {
-    if (!draft.trim() || !canSend || busy) return
+    if (!draft.trim() || !canSend || busy || !guard.ready) return
     if (asking) {
-      void submit('提问中', base + '/simulate', { text: draft.trim() })
-    } else void submit('发送中', base + '/send', { text: draft.trim(), accountId: from })
+      void submit('提问中', base + '/simulate', { text: draft.trim() }, 'POST', guard.take())
+    } else void submit('发送中', base + '/send', { text: draft.trim(), accountId: from }, 'POST', guard.take())
   }
   const flip = (key: 'agentEnabled' | 'autoKickEnabled') => {
     if (group) void submit('保存中', base, { [key]: !group[key] }, 'PATCH')
@@ -1187,6 +1193,17 @@ export default function Groups(props: Props) {
                 {writable ? (
                   <div className="composer-wrap">
                     <div className="composer-inner">
+                      {awaiting?.approval && (
+                        <div className="guard-approval">
+                          <div>
+                            <strong>助手请求 · {names[awaiting.approval.name] || awaiting.approval.name}</strong>
+                            <pre>{safeDisplay(awaiting.approval.input)}</pre>
+                          </div>
+                          <button className="btn primary sm" disabled={busy}
+                            onClick={() => void submit('确认工具中', '/api/agent-runs/' + awaiting.id + '/approve',
+                              { approvalId: awaiting.approval!.id })}>验证并允许一次</button>
+                        </div>
+                      )}
                       <div className="speaker-picker">
                         <span className="speaker-label">发言身份</span>
                         {owned.map((m) => (
@@ -1220,6 +1237,7 @@ export default function Groups(props: Props) {
                         </button>
                       </div>
                       <div className="composer-box">
+                        {guard.card}
                         <textarea
                           ref={field}
                           id="chatTextarea"
@@ -1260,7 +1278,7 @@ export default function Groups(props: Props) {
                             id="sendMsgBtn"
                             className="btn primary sm"
                             onClick={send}
-                            disabled={busy || !canSend || !draft.trim()}
+                            disabled={busy || !canSend || !draft.trim() || !guard.ready}
                           >
                             {asking
                               ? running === '提问中'

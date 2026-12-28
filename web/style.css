@@ -56,3 +56,66 @@
 .signin [role='alert'] {
   color: #b94449;
 }
+
+.guard-card,
+.guard-approval {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 9px 12px;
+  border: 1px solid #dddff1;
+  border-radius: 12px;
+  color: #424568;
+  background: #f7f8ff;
+  font-size: 13px;
+}
+.guard-heading, .guard-options {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+}
+.guard-heading > span { color: var(--brand); font-size: 19px; }
+.guard-heading small { color: #656984; font-size: 12px; font-weight: 400; }
+.guard-card button {
+  color: #5145bc;
+  background: #fff;
+  border: 1px solid #d8d6ef;
+  border-radius: 8px;
+  padding: 6px 10px;
+  min-width: 36px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.guard-card button:hover, .guard-card button:focus-visible {
+  outline: 2px solid #b6aff8;
+  border-color: transparent;
+}
+.guard-widget { width: 100%; min-height: 65px; }
+.guard-card .guard-retry { color: #a23b35; }
+.guard-passed { color: #237253; background: #effaf5; border-color: #caeadb; }
+.guard-dialog {
+  margin: auto;
+  width: min(402px, 94vw);
+  border: 0;
+  border-radius: 18px;
+  padding: 24px;
+  color: #303354;
+  box-shadow: 0 18px 80px #1916312e;
+}
+.guard-dialog h3 { margin: 0; }
+.guard-dialog p { margin: 10px 0 18px; color: #656984; font-size: 14px; }
+.guard-dialog > button { display: block; margin: 16px 0 0 auto; }
+.guard-approval {
+  flex-wrap: nowrap;
+  background: #fff9ed;
+  border-color: #f3debc;
+  color: #89500e;
+  margin-bottom: 10px;
+}
+.guard-approval > div { min-width: 0; }
+.guard-approval pre { margin: 4px 0 0; max-height: 76px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.guard-approval button { flex: none; }
