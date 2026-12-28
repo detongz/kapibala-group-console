@@ -4,7 +4,6 @@ import {route} from './groups.ts'
 import {startRuntime} from './runtime.ts'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
-import {createServer as createVite} from 'vite'
 import {verifySchema,schemaVersion,read,fail,pool} from './store.ts'
 import {accessKeyMode,auth,bearer,who} from './auth.ts'
 import {botGuardEnabled,challenge,clientIp,rateLimit,turnstileSiteKey,verifyWrite} from './botGuard.ts'
@@ -17,7 +16,9 @@ const index=built?await readFile(new URL('index.html',dist)):null
 await verifySchema()
 const stopRuntime=await startRuntime()
 const server=createServer()
-const vite=built?null:await createVite({server:{middlewareMode:true,hmr:{server},cors:false,fs:{deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/server/**','**/.local/**','**/media/**','**/kapibala-*.media']}}})
+const vite=!built ? await (await import('vite')).createServer({
+  server:{middlewareMode:true,hmr:{server},cors:false,fs:{deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/server/**','**/.local/**','**/media/**','**/kapibala-*.media']}}
+}) : null
 const closeSocket=attachSocket(server)
 server.on('request',async(req,res)=>{
   let u:URL
