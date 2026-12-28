@@ -46,6 +46,7 @@ type Pending = {
   auditAttempts: number
   clientMsgId?: string
   kickStarted?: boolean
+  confirmAfter?: number
 }
 type Run = {
   id: string
@@ -341,7 +342,10 @@ function plan(s: any, run: Run, group: any): Action | undefined {
   const kick = step.name === 'kick_user'
   const base = process.env['GATEWAY_URL'] + '/groups/' + encodeURIComponent(group.gatewayGroupId)
   const targetPlatformUserId = input.platform_user_id
-  if (pending.kickStarted) return { kind: 'confirm', base, targetPlatformUserId }
+  if (pending.kickStarted) {
+    if (Date.now() < (pending.confirmAfter ?? 0)) return
+    return { kind: 'confirm', base, targetPlatformUserId }
+  }
   if (pending.clientMsgId) return { kind: 'send', clientMsgId: pending.clientMsgId }
   if (!kick) {
     const previous = run.sends.find(item => item.key === input.idempotency_key)
@@ -361,6 +365,14 @@ function plan(s: any, run: Run, group: any): Action | undefined {
     return
   }
   if (step.auditVerdict !== 'pass') {
+    // Reserve before I/O. A crash before recording the response consumes this attempt.
+    if (pending.auditAttempts >= 3) {
+      step.auditVerdict = 'unknown'
+      complete(run, error('AUDIT_BLOCKED'))
+      end(s, run, 'blocked', 'audit_blocked')
+      return
+    }
+    pending.auditAttempts++
     const text = kick
       ? JSON.stringify({ action: 'kick', platform_user_id: targetPlatformUserId, reason: input.reason })
       : input.text
@@ -369,6 +381,8 @@ function plan(s: any, run: Run, group: any): Action | undefined {
   if (kick) {
     // Commit the intent first. Recovery may verify membership, never replay the POST.
     pending.kickStarted = true
+    // On takeover, allow the original 5s request and the 2s convergence window.
+    pending.confirmAfter = Date.now() + 7050
     return { kind: 'kick', base, byAccountId, targetPlatformUserId }
   }
   let clientMsgId: string
@@ -388,7 +402,6 @@ function recordAudit(s: any, run: Run, response: ResponseData) {
   const verdict = ok(response) ? response.data?.verdict : undefined
   const step = run.steps.at(-1)!
   step.auditVerdict = verdict === 'pass' || verdict === 'fail' ? verdict : 'unknown'
-  run.pending!.auditAttempts++
   if (verdict === 'fail') complete(run, error('AUDIT_REJECTED'))
   else if (verdict !== 'pass' && run.pending!.auditAttempts >= 3) {
     complete(run, error('AUDIT_BLOCKED'))
@@ -414,18 +427,20 @@ async function removeUser(action: Extract<Action, { kind: 'kick' | 'confirm' }>,
     const response = await request(base + '/kick', Math.min(5000, deadline - performance.now()), {
       byAccountId, targetPlatformUserId,
     })
-    if (ok(response) && response.data?.ok !== false && response.data?.success !== false &&
-        response.data?.kicked !== false && !response.data?.error) return success
+    if (ok(response) && response.data?.kicked === true && !response.data?.error) return success
     if (response.data?.code === 'GROUP_UNREACHABLE' || response.status === 404) return error('GROUP_UNREACHABLE')
     if (['OWNER_LEFT','NO_PERMISSION'].includes(response.data?.code)) return error(response.data.code)
-    if (response.status && response.status < 500 && response.status !== 408) return error('KICK_FAILED')
-    if (!response.status || response.status === 504) await new Promise(resolve => setTimeout(resolve, Math.min(2020, Math.max(0, deadline - performance.now()))))
+    if (response.status && response.status >= 400 && response.status < 500 && response.status !== 408) return error('KICK_FAILED')
+    await new Promise(resolve => setTimeout(resolve, Math.min(2020, Math.max(0, deadline - performance.now()))))
   }
   const check = await request(base + '/members', Math.min(5000, deadline - performance.now()))
   const members = Array.isArray(check.data) ? check.data : check.data?.members
-  if (!ok(check) || !Array.isArray(members)) return error('KICK_FAILED')
+  // An unreadable member list says nothing about the outcome. Keep the durable
+  // intent and only retry the read, bounded by the remaining run budget.
+  if (!ok(check) || !Array.isArray(members)) return undefined
   const ids: unknown[] = members.map((member: any) => typeof member === 'string' ? member : member?.platformUserId)
-  return ids.every(id => typeof id === 'string' && id !== targetPlatformUserId) ? success : error('KICK_FAILED')
+  if (!ids.every(id => typeof id === 'string' && id.trim().length > 0)) return undefined
+  return ids.includes(targetPlatformUserId) ? error('KICK_FAILED') : success
 }
 
 async function advance(id: string) {
@@ -460,7 +475,11 @@ async function advance(id: string) {
       const result = action.kind === 'send'
         ? await waitForDelivery(action.clientMsgId, deadline)
         : await removeUser(action, deadline)
-      await update(id, (_s, run) => complete(run, result))
+      await update(id, (_s, run) => {
+        if (result !== undefined) return complete(run, result)
+        run.pending!.confirmAfter = Date.now() + 500
+        run.steps.at(-1)!.resultSummary = '移除结果待核实，稍后仅查询成员列表。'
+      })
       return
     }
   }

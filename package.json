@@ -12,7 +12,8 @@
     "test": "node --test server/*.test.ts",
     "migrate": "node --env-file-if-exists=.env server/store.ts",
     "integration": "node --env-file-if-exists=.env --test server/integration.ts",
-    "e2e": "RUN_E2E=1 npm run integration"
+    "e2e": "RUN_E2E=1 npm run integration",
+    "demo:recovery": "node --env-file-if-exists=.env server/recovery-demo.ts"
   },
   "dependencies": {
     "@types/ws": "^8.18.2",

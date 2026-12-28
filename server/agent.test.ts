@@ -317,3 +317,43 @@ test('unrecognized audit replies block after three tries in one step', async (t)
     assert.equal(f.run().endReason, 'audit_blocked')
   }
 })
+
+test('recovery verifies a removal even if membership was temporarily unavailable', async (t) => {
+  const f = await fixture(t)
+  f.tool('kick_user', { platform_user_id: 'other', reason: 'test' })
+  f.responses.kick = '{invalid'
+  f.responses.members = { members: [{}] }
+  await f.tick()
+  assert.equal(f.run().pending.kickStarted, true)
+  await f.restart()
+  f.run().pending.confirmAfter = 0
+  f.responses.members = []
+  await f.tick()
+  assert.equal(f.calls.kick.length, 1)
+  assert.equal(f.calls.audit.length, 1)
+  assert.equal(f.calls.members.length, 2)
+  assert.equal(f.run().pending, null)
+  assert.equal(f.run().steps.at(-1).isError, false)
+})
+
+test('audit request lost on third attempt never results in a fourth call', async (t) => {
+  const f = await fixture(t)
+  f.tool('send_message', { text: 'hello', idempotency_key: 'a' })
+  f.responses.audit = { verdict: 'unknown' }
+  // Capture the committed state as the third request leaves the process.
+  const fetchMock = globalThis.fetch
+  let saved: any
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url.endsWith('/audit') && f.calls.audit?.length === 2) saved = structuredClone(f.run())
+    return fetchMock(url, options)
+  })
+  await f.tick()
+  assert.equal(saved.pending.auditAttempts, 3)
+  Object.assign(f.run(), saved)
+  f.group.activeAgentRunId = saved.id
+  await f.restart()
+  await f.tick()
+  assert.equal(f.run().status, 'blocked')
+  assert.equal(f.calls.audit.length, 3)
+  assert.equal(f.sent(), 0)
+})
