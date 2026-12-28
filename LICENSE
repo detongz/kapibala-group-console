@@ -1,16 +1,27 @@
-MIT License
+MIT Non-Commercial License (MIT-NC)
 
 Copyright (c) 2026 detongz
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of this software and associated documentation files (the
+"Software") to use, study, copy, modify, merge, publish, and distribute the
+Software, in whole or in part, solely for non-commercial purposes, subject
+to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Learning, teaching, research, and technical review are permitted. This
+includes running and modifying the Software solely for technical evaluation,
+including evaluation by a commercial organization.
+
+Commercial use of the Software or any modified version is prohibited without
+prior permission from the copyright holder. Commercial use means use for
+commercial advantage or monetary compensation, including selling or renting
+the Software, incorporating it into a commercial product or service, or
+deploying it to support business operations.
+
+The above copyright notice and the full text of this license must be
+included in all copies or substantial portions of the Software, including
+modified versions. Recipients are subject to the same non-commercial
+restriction.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
