@@ -136,7 +136,7 @@ function timeline(s:any,id:string,q:URLSearchParams){
 }
 function runInfo(r:any,messages?:Record<string,any>){
   const {id,groupId,status,endReason,summary,startedAt,endedAt,steps}=r
-  return {id,groupId,status,endReason,summary,startedAt,endedAt,approval:r.approval,...(messages ? {steps:steps.map((step:any)=>{
+  return {id,groupId,status,endReason,summary,startedAt,endedAt,...(messages ? {steps:steps.map((step:any)=>{
     const receipt=step.clientMsgId && messages[step.clientMsgId]
     if(!receipt)return step
     // Preserve the original tool result in history while showing the latest receipt.
@@ -149,17 +149,6 @@ export async function route(method:string,u:URL,b:any){
   const ok=(body:any,status=200)=>({body,status})
   if(root==='sequences'||root==='sequence-runs'||action==='sequence-runs')return tx(s=>sequenceRoute(s,method,path,b))
   if(root==='agent-runs'&&method==='GET')return read(s=>ok(runInfo(get(s.runs,id,'RUN_NOT_FOUND'),s.messages)))
-  if(root==='agent-runs'&&method==='POST'&&action==='approve')return tx(s=>{
-    const run=get(s.runs,id,'RUN_NOT_FOUND')
-    const group=s.groups[run.groupId]
-    if(process.env.PUBLIC_BOT_GUARD!=='1'||run.status!=='running'||!run.approval||
-      run.approval.id!==b.approvalId||Date.parse(run.approval.expiresAt)<=Date.now()||
-      group?.activeAgentRunId!==id||!group.agentEnabled||group.status!=='active')fail(409,'APPROVAL_EXPIRED')
-    if(run.pending)run.pending.approved=true
-    delete run.approval
-    emit(s,'agent_run',{runId:id,groupId:run.groupId,status:run.status,endReason:null})
-    return ok({ok:true})
-  })
   if(root==='jobs'&&method==='GET')return read(s=>ok(get(s.jobs,id,'JOB_NOT_FOUND')))
   if(root!=='groups')return
   if(!id&&method==='GET')return read(s=>{

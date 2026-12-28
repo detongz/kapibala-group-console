@@ -85,13 +85,13 @@ export function challenge(ip: string, method: string, body: any) {
   }
   if (method !== 'POST' || typeof body.token !== 'string' || !Number.isInteger(body.answer)) reject()
   consume(ip, 'answer:' + body.answer, body.token)
-  return issue(ip, 'write')
+  return issue(ip, 'login')
 }
 
-export async function verifyWrite(ip: string, token: unknown, host: string) {
+export async function verifyLogin(ip: string, token: unknown, host: string) {
   if (!botGuardEnabled) return
   if (typeof token !== 'string' || !token || token.length > 2048) reject()
-  if (!turnstileSiteKey) return consume(ip, 'write', token)
+  if (!turnstileSiteKey) return consume(ip, 'login', token)
   // Siteverify atomically redeems a Turnstile token. Never fall back on network failure.
   try {
     const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
@@ -101,7 +101,7 @@ export async function verifyWrite(ip: string, token: unknown, host: string) {
     if (response.ok) {
       const result = await response.json() as { success?: boolean, hostname?: string, action?: string }
       if (result.success === true && result.hostname === new URL('https://' + host).hostname &&
-          result.action === 'console_write') return
+          result.action === 'console_login') return
     }
   } catch { /* Reject without logging credentials, tickets or upstream responses. */ }
   reject()

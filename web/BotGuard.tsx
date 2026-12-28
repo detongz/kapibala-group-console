@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
 
 type Config = { accessKeyMode: boolean, botGuardEnabled: boolean, turnstileSiteKey: string | null }
 type Proof = { token: string, expiresAt: number }
@@ -73,7 +72,7 @@ function Card({ done }: { done: (proof: Proof) => void }) {
       void loadTurnstile().then(widget => {
         if (!active || !container.current) return
         const id = widget.render(container.current, {
-          sitekey, action: 'console_write', size: 'flexible',
+          sitekey, action: 'console_login', size: 'flexible',
           callback: (token: string) => {
             if (active) callback.current({ token, expiresAt: Date.now() + 240_000 })
           },
@@ -112,15 +111,14 @@ function Card({ done }: { done: (proof: Proof) => void }) {
   </div>
 }
 
-export function useGuard(scope: string) {
-  const [proof, setProof] = useState<(Proof & { scope: string })>()
+export function useLoginGuard() {
+  const [proof, setProof] = useState<Proof>()
   useEffect(() => {
     if (!proof) return
     const timer = window.setTimeout(() => setProof(undefined), Math.max(0, proof.expiresAt - Date.now()))
     return () => clearTimeout(timer)
   }, [proof])
-  useEffect(() => setProof(undefined), [scope])
-  const valid = proof && proof.scope === scope && proof.expiresAt > Date.now()
+  const valid = proof && proof.expiresAt > Date.now()
   const enabled = config.botGuardEnabled
   return {
     ready: !enabled || !!valid,
@@ -129,40 +127,7 @@ export function useGuard(scope: string) {
       return valid ? proof.token : undefined
     },
     card: !enabled ? null : valid ?
-      <div className="guard-card guard-passed" role="status">✓　人机验证已通过 · 仅限本次操作</div> :
-      <Card key={scope} done={p => setProof({ ...p, scope })} />,
+      <div className="guard-card guard-passed" role="status">✓　人机验证已通过 · 仅限本次登录</div> :
+      <Card done={setProof} />,
   }
-}
-
-const labels: Record<string, string> = {
-  refresh: '续期登录会话', logout: '退出登录', approve: '确认本次 Agent 操作', simulate: '模拟外部来信',
-  send: '发送消息', connect: '连接账号', transition: '变更账号状态', groups: '创建群组',
-  'leave-all': '全员退群', sequences: '创建序列', preflight: '预检序列', 'sequence-runs': '启动序列',
-}
-export function promptVerification(path: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const dialog = document.createElement('dialog')
-    dialog.className = 'guard-dialog'
-    document.body.append(dialog)
-    const root = createRoot(dialog)
-    const label = labels[path.split('/').at(-1)!] || '更新群组设置'
-    dialog.setAttribute('aria-label', label)
-    let settled = false
-    function finish(token?: string) {
-      if (settled) return
-      settled = true
-      dialog.close()
-      queueMicrotask(() => { root.unmount(); dialog.remove() })
-      if (token) resolve(token)
-      else reject(Error('已取消人机验证'))
-    }
-    dialog.oncancel = event => { event.preventDefault(); finish() }
-    dialog.showModal()
-    root.render(<>
-      <h3>{label}</h3>
-      <p>通过验证后将立即提交本次操作。</p>
-      <Card done={p => finish(p.token)} />
-      <button className="btn ghost" type="button" onClick={() => finish()}>取消</button>
-    </>)
-  })
 }

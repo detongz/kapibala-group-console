@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import {verifySchema,schemaVersion,read,fail,pool} from './store.ts'
 import {accessKeyMode,auth,bearer,who} from './auth.ts'
-import {botGuardEnabled,challenge,clientIp,rateLimit,turnstileSiteKey,verifyWrite} from './botGuard.ts'
+import {botGuardEnabled,challenge,clientIp,rateLimit,turnstileSiteKey,verifyLogin} from './botGuard.ts'
 import {accountAction} from './accounts.ts'
 
 const port=Number(process.env.PORT??15555)
@@ -52,8 +52,9 @@ server.on('request',async(req,res)=>{
     if(path==='/api/health'&&method==='GET')return send({ok:true,schemaVersion})
     const ip=clientIp(req)
     const puzzle=path==='/api/bot-guard/challenge' && (method==='GET'||method==='POST')
+    const login=path==='/api/auth/login' && method==='POST'
     const write=method!=='GET' && method!=='HEAD'
-    rateLimit(ip,puzzle?'challenge':!write?'read':path==='/api/auth/login'?'login':'write')
+    rateLimit(ip,puzzle?'challenge':login?'login':write?'write':'read')
     if(req.headers.origin&&(!URL.canParse(req.headers.origin)||new URL(req.headers.origin).host!==req.headers.host))fail(403,'FORBIDDEN')
     if(path==='/api/auth/config'&&method==='GET')return send({accessKeyMode,botGuardEnabled,turnstileSiteKey})
     let data='',b:any={}
@@ -62,7 +63,7 @@ server.on('request',async(req,res)=>{
     if(data){try{b=JSON.parse(data)}catch{fail(400,'VALIDATION_ERROR')}}
     if(!b||Array.isArray(b)||typeof b!=='object')fail(400,'VALIDATION_ERROR')
     if(puzzle)return send(challenge(ip,method,b))
-    if(write)await verifyWrite(ip,req.headers['x-bot-guard-token']??b.botGuardToken,req.headers.host??'')
+    if(login)await verifyLogin(ip,req.headers['x-bot-guard-token']??b.botGuardToken,req.headers.host??'')
     delete b.botGuardToken
     if(path.startsWith('/api/auth/')&&method==='POST')return send(await auth(path.slice(10),b,req,res))
     const user=await who(bearer(req))

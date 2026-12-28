@@ -48,7 +48,6 @@ type Step = {
 }
 type Pending = {
   auditAttempts: number
-  approved?: boolean
   clientMsgId?: string
   kickStarted?: boolean
   confirmAfter?: number
@@ -62,7 +61,6 @@ type Run = {
   steps: Step[]
   messages: any[]
   pending: Pending | null
-  approval?: { id: string, name: string, input: unknown, expiresAt: string }
   sends: { key: string, clientMsgId: string }[]
   protocolErrors: number
   elapsedMs: number
@@ -104,13 +102,6 @@ function enabled(group: any) {
   return group?.agentEnabled && group.status === 'active'
 }
 
-function requireApproval(run: Run, name: string, input: unknown) {
-  run.approval = {
-    id: randomUUID(), name, input,
-    expiresAt: new Date(Date.now() + Math.max(0, WALL - run.elapsedMs)).toISOString(),
-  }
-}
-
 function start(s: any, group: any, batch: TriggerMessage[]) {
   const initial = {
     groupId: group.id,
@@ -124,9 +115,6 @@ function start(s: any, group: any, batch: TriggerMessage[]) {
     protocolErrors: 0, elapsedMs: 0, startedAt: new Date().toISOString(), endedAt: null,
   }
   s.runs[run.id] = run
-  // Local simulations already went through the protected POST. External SSE did not.
-  if (process.env.PUBLIC_BOT_GUARD === '1' && !process.env.LOCAL_GATEWAY)
-    requireApproval(run, 'start_run', { messageCount: batch.length })
   clocks.set(run.id, performance.now())
   group.activeAgentRunId = run.id
   notify(s, run)
@@ -153,7 +141,6 @@ function end(s: any, run: Run, status: Run['status'], reason: string, summary = 
     step.executionState = run.pending.kickStarted ? 'reconciling' : run.pending.clientMsgId ? 'unknown' : status
   }
   run.pending = null
-  delete run.approval
   notify(s, run)
   const group = s.groups[run.groupId]
   if (group?.activeAgentRunId !== run.id) return
@@ -333,12 +320,6 @@ function recordTurn(s: any, run: Run, response: ResponseData) {
     return complete(run, error(known ? 'INVALID_INPUT' : 'UNKNOWN_TOOL'))
   }
   run.protocolErrors = 0
-  if (process.env.PUBLIC_BOT_GUARD === '1') {
-    step.executionState = 'awaiting_verification'
-    run.pending = { auditAttempts: 0 }
-    requireApproval(run, name, input)
-    return
-  }
   if (name === 'finish') {
     complete(run, {ok:true})
     return finish(s, run, input.summary)
@@ -371,19 +352,11 @@ type Action =
 
 function plan(s: any, run: Run, group: any): Action | undefined {
   if (stop(s, run)) return
-  if (run.approval) {
-    if (Date.parse(run.approval.expiresAt) <= Date.now()) end(s, run, 'failed', 'wall_clock')
-    return
-  }
   const pending = run.pending
   if (!pending) return { kind: 'turn', messages: run.messages }
   const step = run.steps.at(-1)!
   const { input } = step
-  if (process.env.PUBLIC_BOT_GUARD === '1' && !pending.approved && !pending.clientMsgId && !pending.kickStarted) {
-    step.executionState = 'awaiting_verification'
-    requireApproval(run, step.name!, input)
-    return
-  }
+  // Older versions could persist these two tools while awaiting a human check.
   if (step.name === 'finish') {
     complete(run, {ok:true})
     finish(s, run, input.summary)
@@ -554,8 +527,7 @@ async function advance(id: string) {
 const active = new Set<string>()
 export async function tickAgents(): Promise<void> {
   const ids = await read(s => (Object.values(s.runs) as Run[])
-    .filter(run => run.status === 'running' && (!run.approval ||
-      Date.parse(run.approval.expiresAt) <= Date.now() || !enabled(s.groups[run.groupId]))).map(run => run.id))
+    .filter(run => run.status === 'running').map(run => run.id))
   await Promise.all(ids.map(async id => {
     if (active.has(id)) return
     active.add(id)

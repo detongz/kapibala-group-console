@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import Groups, { Icon } from './Groups.tsx'
-import { config, loadConfig, promptVerification, useGuard } from './BotGuard.tsx'
+import { config, loadConfig, useLoginGuard } from './BotGuard.tsx'
 
 let token = sessionStorage.getItem('token') || ''
 let username = sessionStorage.getItem('username') || ''
@@ -13,18 +13,16 @@ function remember(t = '', u = '') {
   sessionStorage.setItem('token', t)
   sessionStorage.setItem('username', u)
 }
-async function api(path: string, method = 'GET', body?: unknown, proof?: string, retry = true): Promise<any> {
-  const ticket = config.botGuardEnabled && method !== 'GET' ? proof || await promptVerification(path) : ''
+async function api(path: string, method = 'GET', body?: unknown, retry = true): Promise<any> {
   const used = token
   const r = await fetch(path, {
     method,
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + used,
-      ...(ticket ? { 'X-Bot-Guard-Token': ticket } : {}) },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + used },
     body: JSON.stringify(body),
   })
   if (r.status === 401 && retry && !path.includes('/auth/')) {
     if (used === token) {
-      refreshing ??= api('/api/auth/refresh', 'POST', {}, undefined, false)
+      refreshing ??= api('/api/auth/refresh', 'POST', {}, false)
         .then((d) => remember(d.accessToken, d.username))
         .catch((e) => {
           remember()
@@ -36,7 +34,7 @@ async function api(path: string, method = 'GET', body?: unknown, proof?: string,
         })
       await refreshing
     }
-    return api(path, method, body, undefined, false)
+    return api(path, method, body, false)
   }
   const d = await r.json()
   if (d.error?.code === 'BOT_VERIFICATION_REQUIRED') throw Error('验证已过期或无效，请重新验证。')
@@ -59,7 +57,7 @@ function App() {
     [busy, setBusy] = useState(''),
     [version, update] = useState(0)
   const viewer = user === 'viewer'
-  const guard = useGuard(user ? 'session' : 'login')
+  const guard = useLoginGuard()
   useEffect(() => {
     if (!user) return
     let live = true
@@ -129,7 +127,7 @@ function App() {
     setError('')
     try {
       const body = config.accessKeyMode ? { accessKey: password.trim() } : { username: name, password }
-      const d = await api('/api/auth/login', 'POST', body, guard.take())
+      const d = await api('/api/auth/login', 'POST', { ...body, botGuardToken: guard.take() })
       remember(d.accessToken, d.username)
       setUser(d.username)
       setPassword('')
@@ -186,7 +184,7 @@ function App() {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </label>
-            {guard.card}
+            {!busy && guard.card}
             {error && <p role="alert">{error}</p>}
             <button className="btn primary" disabled={!!busy || !guard.ready}>
               {busy ? '正在登录…' : '登录'}
