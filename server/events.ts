@@ -35,16 +35,21 @@ export function accept(s:any,event:any){
     emit(s,'membership',{groupId:g.id})
   }
   if(type!=='message')return
-  if(Object.values<any>(s.messages).some(m=>m.groupId===g.id&&m.msgId===msgId))return
+  const existing=Object.values<any>(s.messages).find(m=>m.groupId===g.id&&m.msgId===msgId)
+  if(existing){
+    // A send receipt can be persisted before the gateway echoes its media.
+    if(!existing.mediaUrl&&event.mediaUrl)existing.mediaUrl=event.mediaUrl
+    return
+  }
   const isOwn=accounts.some(a=>a.platformUserId===senderPlatformUserId)
   const item={groupId:g.id,msgId,senderPlatformUserId,isOwn,clientMsgId:null,sentAt:iso(event.sentAt),
-    text:event.text,mediaUrl:event.mediaUrl,deliveryStatus:isOwn?'sent':null,failCode:null}
+    text:event.text,mediaUrl:event.mediaUrl,localFilePath:null,deliveryStatus:isOwn?'sent':null,failCode:null}
   s.messages['in:'+g.id+':'+msgId]=item
   notify(s,item)
   if(!isOwn)trigger(s,g,item)
 }
 
-export async function stream(signal:AbortSignal){
+export async function stream(signal:AbortSignal, wakeMedia?:()=>void){
   while(!signal.aborted){
     try{
       // Replay the log on reconnect. Sequence numbers increase but may have gaps or arrive out of order.
@@ -65,6 +70,7 @@ export async function stream(signal:AbortSignal){
               if(retried)emit(s,'inconsistency',{kind:'storage',ref:String(batch[0].eventId),message:'事件已重试写入'})
               for(const ev of batch)accept(s,ev)
             })
+            if(batch.some(ev=>ev.type==='message'&&ev.mediaUrl))wakeMedia?.()
             break
           }catch(e){console.error('event write retry',e);retried=true;await sleep(300)}
         }

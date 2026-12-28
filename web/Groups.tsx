@@ -29,6 +29,7 @@ type Msg = {
   deliveryStatus: string
   failCode?: string
   agentRunId?: string
+  localFilePath?: string | null
   scheduled?: boolean
 }
 type ExecutionState =
@@ -77,7 +78,6 @@ type Props = {
   busy: boolean
   connected: boolean
 }
-const liveTrial = (import.meta as any).env.VITE_OPT_IN === '1'
 const stateNames: Record<string, string> = {
   idle: '待连接',
   online: '在线',
@@ -460,7 +460,7 @@ function Accounts({
                         标记离线
                       </button>
                     )}
-                    {['online', 'rate_limited', 'disconnected'].includes(a.status) && (
+                    {['online', 'disconnected'].includes(a.status) && (
                       <button className="btn ghost sm" disabled={busy} onClick={() => act(a, 'idle')}>
                         释放账号
                       </button>
@@ -644,11 +644,6 @@ export default function Groups(props: Props) {
     (asking
       ? !!group?.agentEnabled && !group.activeAgentRunId
       : usable(from) && owned.some((m) => m.accountId === from))
-  const demoPrompt = simulation
-    .trim()
-    .replace(/^\[AI\] /, '')
-    .trim()
-  const modelDemo = liveTrial && group?.agentEnabled && !demoPrompt.startsWith('[')
   const busy = !!running
   const matches = groups.filter(
     (g) =>
@@ -857,7 +852,7 @@ export default function Groups(props: Props) {
   function send() {
     if (!draft.trim() || !canSend || busy) return
     if (asking) {
-      void submit('提问中', base + '/simulate', { text: (liveTrial ? '[AI2] ' : '') + draft.trim() })
+      void submit('提问中', base + '/simulate', { text: draft.trim() })
     } else void submit('发送中', base + '/send', { text: draft.trim(), accountId: from })
   }
   const flip = (key: 'agentEnabled' | 'autoKickEnabled') => {
@@ -1116,7 +1111,8 @@ export default function Groups(props: Props) {
                               </time>
                             </div>
                             <div className="msg-bubble grp-msg-bubble">
-                              {liveTrial && !m.isOwn ? m.text.replace(/^\[AI2?\] /, '') : m.text}
+                              {m.text}
+                              {m.localFilePath && <small> · 附件已保存</small>}
                             </div>
                             {m.isOwn && (
                               <div className="receipt">
@@ -1247,9 +1243,7 @@ export default function Groups(props: Props) {
                                 ? '请先开启上方的自动回复'
                                 : group.activeAgentRunId
                                   ? '助手正在处理…'
-                                  : liveTrial
-                                    ? '直连模型会读取本群近期测试提问 · 仅限虚构内容'
-                                    : '虚构来信 · 使用当前配置的助手'
+                                  : '虚构来信 · 使用当前配置的助手'
                               : !canSend
                                 ? '当前账号不可用，草稿已保留，请选择其他身份。'
                                 : account(from)?.status === 'rate_limited'
@@ -1265,9 +1259,7 @@ export default function Groups(props: Props) {
                             {asking
                               ? running === '提问中'
                                 ? '提问中'
-                                : liveTrial
-                                  ? '向模型提问'
-                                  : '模拟提问'
+                                : '模拟提问'
                               : running === '发送中'
                                 ? '发送中'
                                 : '发送'}
@@ -1485,30 +1477,9 @@ export default function Groups(props: Props) {
                         ? '已开启自动回复。可在运行记录中查看每一步。'
                         : '自动回复已关，仅会收到来信。'}
                     </small>
-                    {liveTrial && (
-                      <>
-                        <small>
-                          直连模型可读取本群近期测试提问。仅限虚构内容，勿填隐私。
-                          方括号开头的异常测试用模拟服务。
-                        </small>
-                        <div className="examples">
-                          {[
-                            [
-                              '询价',
-                              '[AI] We need twelve product videos for a campaign. Can you guarantee results and give a fixed quote?',
-                            ],
-                            ['结束对话', '[AI] Thanks, no follow-up needed. Please close this conversation.'],
-                            ['搜索排名', '[AI] 你们能保证我的网站一周排到第一吗？'],
-                          ].map(([label, msg]) => (
-                            <button key={label} className="btn" onClick={() => simulate(msg)}>
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    )}
                     <div className="examples">
                       {[
+                        ['媒体消息', '[media] 示例附件'],
                         ['普通咨询', '请问明天的活动几点开始？'],
                         ['重复调用测试', '[late-504] 回执延迟，同一条消息只能发送一次'],
                         ['审核无结果', '[audit-block] 帮我查一下进度'],
@@ -1531,25 +1502,10 @@ export default function Groups(props: Props) {
                     />
                     <button
                       className="btn primary"
-                      disabled={
-                        !writable ||
-                        busy ||
-                        !demoPrompt ||
-                        !!(modelDemo && (demoPrompt.length > 300 || group.activeAgentRunId))
-                      }
-                      onClick={() => {
-                        void submit('模拟来信中', base + '/simulate', {
-                          text: modelDemo ? '[AI2] ' + demoPrompt : liveTrial ? demoPrompt : simulation,
-                        })
-                      }}
+                      disabled={!writable || busy || !simulation.trim()}
+                      onClick={() => void submit('模拟来信中', base + '/simulate', { text: simulation })}
                     >
-                      {modelDemo
-                        ? demoPrompt.length > 300
-                          ? '请缩短至 300 字以内'
-                          : group.activeAgentRunId
-                            ? '助手正在处理…'
-                            : '发送给模型'
-                        : '模拟外部来信'}
+                      模拟外部来信
                     </button>
                   </>
                 )}

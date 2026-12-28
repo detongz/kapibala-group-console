@@ -167,6 +167,11 @@ export async function startMock(port: number, file: string): Promise<() => void>
     const [root, id, action, sub, clientId] = path
     const post = req.method === 'POST'
     const get = req.method === 'GET'
+    if (get && url.pathname === '/media/sample') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Sample attachment\n')
+      return
+    }
     if (get && url.pathname === '/events') {
       const since = Number(url.searchParams.get('since') ?? req.headers['last-event-id'] ?? 0)
       if (!Number.isSafeInteger(since) || since < 0) throw new HttpError(400, 'INVALID_CURSOR')
@@ -283,7 +288,8 @@ export async function startMock(port: number, file: string): Promise<() => void>
         }
         emit('message_sent', { clientMsgId, msgId, sentAt }, duplicate)
       }
-      emit('message', { msgId, senderPlatformUserId, text, sentAt }, duplicate)
+      const mediaUrl = action === 'simulate' && text.includes('[media]') ? '/media/sample' : undefined
+      emit('message', { msgId, senderPlatformUserId, text, sentAt, mediaUrl }, duplicate)
       save()
       if(action==='send'&&text.includes('[late-504]')){
         for(const entry of state.events.slice(-2)){

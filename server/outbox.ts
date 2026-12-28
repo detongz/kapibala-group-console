@@ -22,6 +22,11 @@ export function enqueue(s:any,groupId:string,accountId:string,text:string){
 export function markSent(s:any,m:any,receipt:any){
   if(!m||m.deliveryStatus==='sent')return
   const duplicate='in:'+m.groupId+':'+receipt.msgId
+  const echo=s.messages[duplicate]
+  if(echo?.mediaUrl){
+    const {mediaUrl,localFilePath,mediaState,mediaAttempts,mediaRetryAt}=echo
+    Object.assign(m,{mediaUrl,localFilePath,mediaState,mediaAttempts,mediaRetryAt})
+  }
   delete s.messages[duplicate]
   Object.assign(m,{msgId:receipt.msgId,sentAt:iso(receipt.sentAt),deliveryStatus:'sent',failCode:null})
   notify(s,m)

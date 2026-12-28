@@ -116,7 +116,10 @@ function timeline(s:any,id:string,q:URLSearchParams){
   for(const r of Object.values<any>(s.runs))if(r.groupId===id)for(const send of r.sends)related.set(send.clientMsgId,r.id)
   const planned = new Set<string>()
   for(const r of Object.values<any>(s.sequenceRuns))if(r.groupId===id)for(const step of r.steps)if(step.clientMsgId)planned.add(step.clientMsgId)
-  const items=rows.slice(0,limit).map(({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode})=>({agentRunId:related.get(clientMsgId),scheduled:planned.has(clientMsgId),msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode}))
+  const items=rows.slice(0,limit).map(({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode,localFilePath})=>({
+    agentRunId:related.get(clientMsgId),scheduled:planned.has(clientMsgId),msgId,clientMsgId,senderPlatformUserId,
+    isOwn,text,sentAt,deliveryStatus,failCode,localFilePath:localFilePath??null,
+  }))
   return {items,nextCursor:rows.length>limit?Buffer.from(key(rows[limit-1])).toString('base64url'):null}
 }
 function runInfo(r:any,messages?:Record<string,any>){

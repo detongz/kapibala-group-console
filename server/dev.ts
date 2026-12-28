@@ -12,22 +12,18 @@ const port=Number(process.env.PORT??15555)
 await verifySchema()
 const stopRuntime=await startRuntime()
 const server=createServer()
-const vite=await createVite({server:{middlewareMode:true,hmr:{server},cors:false,fs:{deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/server/**','**/.local/**']}}})
+const vite=await createVite({server:{middlewareMode:true,hmr:{server},cors:false,fs:{deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/server/**','**/.local/**','**/media/**','**/kapibala-*.media']}}})
 const closeSocket=attachSocket(server)
 server.on('request',async(req,res)=>{
   const u=new URL(req.url??'/','http://localhost')
   const path=u.pathname,method=req.method??'GET'
-  if(!path.startsWith('/api/')&&!path.startsWith('/_dev/'))return vite.middlewares(req,res)
+  if(!path.startsWith('/api/'))return vite.middlewares(req,res)
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Content-Type','application/json; charset=utf-8')
   const send=(data:unknown,status=200)=>{res.statusCode=status;res.end(JSON.stringify(data))}
   try{
     if(req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)fail(403,'FORBIDDEN')
     if(path==='/api/health'&&method==='GET')return send({ok:true,schemaVersion})
-    if(path==='/_dev/clock'){
-    try{return send({time:(await pool.query('select clock_timestamp() as time')).rows[0].time})}
-    catch{return send({time:null},503)}
-  }
     let data='',b:any={}
     req.setEncoding('utf8')
     for await(const part of req){data+=part;if(data.length>262144)fail(413,'TOO_LARGE')}

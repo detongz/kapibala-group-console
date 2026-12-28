@@ -4,6 +4,7 @@ import {tickAgents} from './agent.ts'
 import {stream} from './events.ts'
 import {tickJobs} from './groups.ts'
 import {tickOutbox} from './outbox.ts'
+import {startMedia} from './media.ts'
 
 // Only one process may consume the gateway and advance jobs for this database.
 export async function startRuntime(){
@@ -24,7 +25,9 @@ export async function startRuntime(){
       for(const a of Object.values<any>(s.accounts))delete a.pending
       for(const m of Object.values<any>(s.messages))if(m.deliveryStatus==='unknown')m.queryAfter=Date.now()+2100
     })
-    void stream(ctrl.signal).catch(fatal)
+    if(stopped)return
+    const wakeMedia=startMedia(ctrl.signal)
+    void stream(ctrl.signal,wakeMedia).catch(fatal)
     const tasks=[tickOutbox,tickAgents,tickJobs,tickSequences]
     const pending=new Set<()=>Promise<void>>()
     interval=setInterval(()=>{
