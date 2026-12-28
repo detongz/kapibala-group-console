@@ -84,10 +84,13 @@ function App() {
       socket.onmessage = ({ data }) => {
         const event = JSON.parse(data)
         if (!live || (event.type === 'auth' && !event.success)) return
-        if (event.type === 'auth') connectedTo(true)
+        if (event.type === 'auth') {
+          connectedTo(true)
+          last = event.seq ?? last
+        }
         if (event.type === 'inconsistency')
           setError('存储异常 · ' + event.payload.message + ' · ' + event.payload.ref)
-        if (event.seq !== undefined) {
+        if (event.type !== 'auth' && event.seq !== undefined) {
           if (last !== undefined && event.seq <= last) return
           last = event.seq
         }

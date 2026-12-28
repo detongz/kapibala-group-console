@@ -24,6 +24,7 @@ export function accept(s:any,event:any){
   if(!g)return
   const accounts=Object.values<any>(s.accounts)
   if(type==='member_joined'||type==='member_left'){
+    if(g.status==='left')return
     const a=accounts.find(a=>a.platformUserId===platformUserId)
     const key=g.id+':'+platformUserId
     s.memberVersions??={}
@@ -107,7 +108,7 @@ export function attachSocket(server:Server){
         last=Number.isSafeInteger(auth.sinceSeq)&&auth.sinceSeq>=0?auth.sinceSeq:await read(s=>s.seq)
         token=auth.accessToken
         clearTimeout(timeout)
-        socket.send(JSON.stringify({type:'auth',success:true}))
+        socket.send(JSON.stringify({type:'auth',success:true,seq:last}))
         void pump()
       }catch{socket.send(JSON.stringify({type:'auth',success:false}));socket.close(4001)}
     })

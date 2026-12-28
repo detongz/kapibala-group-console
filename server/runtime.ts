@@ -1,5 +1,5 @@
 import {pool,tx} from './store.ts'
-import {tickSequences} from './sequence.ts'
+import {resumeSequences,tickSequences} from './sequence.ts'
 import {tickAgents} from './agent.ts'
 import {stream} from './events.ts'
 import {tickJobs} from './groups.ts'
@@ -22,15 +22,18 @@ export async function startRuntime(){
     if(!rows[0].ok){interval=setTimeout(()=>void elect().catch(fatal),1200);return}
     if(local)closeMock=await (await import('./mock.ts')).startMock(Number(process.env.MOCK_PORT??15556),process.env.MOCK_FILE??'.local/mock.json')
     await tx(s=>{
+      resumeSequences(s)
       for(const a of Object.values<any>(s.accounts))delete a.pending
       for(const m of Object.values<any>(s.messages))if(m.deliveryStatus==='unknown')m.queryAfter=Date.now()+2100
     })
     if(stopped)return
     const wakeMedia=startMedia(ctrl.signal)
     void stream(ctrl.signal,wakeMedia).catch(fatal)
-    const tasks=[tickOutbox,tickAgents,tickJobs,tickSequences]
+    const tasks=[tickOutbox,tickJobs,tickSequences]
     const pending=new Set<()=>Promise<void>>()
     interval=setInterval(()=>{
+      // tickAgents owns per-run locks. Slow model calls must not stall other groups.
+      void tickAgents().catch(console.error)
       for(const tick of tasks)if(!pending.has(tick)){
         pending.add(tick)
         void tick().catch(console.error).finally(()=>pending.delete(tick))

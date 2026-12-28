@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {read,tx,fail,emit} from './store.ts'
-import {gateway} from './accounts.ts'
+import {gateway,terminal} from './accounts.ts'
 import {enqueue} from './outbox.ts'
 import {sequenceRoute} from './sequence.ts'
 
@@ -11,6 +11,7 @@ function get(map:any,id:string,code:string){
 }
 function endpoint(g:any){return '/groups/'+encodeURIComponent(g.gatewayGroupId)}
 function addMember(s:any,g:any,accountId:string,role:string){
+  if(terminal(s.accounts[accountId]?.status))fail(409,'ACCOUNT_TERMINAL')
   const existing=g.members.find((m:any)=>m.accountId===accountId)
   if(existing)existing.role=role
   else g.members.push({accountId,platformUserId:s.accounts[accountId].platformUserId,role})
@@ -47,7 +48,7 @@ async function join(g:any,id:string,initial:any){
 }
 async function execute(j:any){
   let step='create'
-  const errors:{step:string,code:string}[]=[]
+  const errors:{step:string,code:string}[]=[...j.errors]
   try{
     let g=await read(s=>s.groups[j.groupId])
     if(j.action==='leave'){
@@ -55,10 +56,14 @@ async function execute(j:any){
       for(const m of users){
         if(m.role==='creator'&&errors.length)break
         step='leave:'+m.accountId
+        if(errors.some(e=>e.step===step))continue
         try{
           await gateway(endpoint(g)+'/leave',{accountId:m.accountId})
           await tx(s=>{const group=s.groups[g.id];group.members=group.members.filter((r:any)=>r.accountId!==m.accountId)})
-        }catch(e:any){errors.push({step,code:e.code||'LEAVE_FAILED'})}
+        }catch(e:any){
+          errors.push({step,code:e.code||'LEAVE_FAILED'})
+          await tx(s=>{s.jobs[j.id].errors=errors})
+        }
       }
       if(!errors.length)await tx(s=>Object.assign(s.groups[g.id],{status:'left',members:[],agentEnabled:false}))
     }else{
@@ -74,19 +79,26 @@ async function execute(j:any){
         })
       }
       step='invite'
-      const invite=await gateway(endpoint(g)+'/invite',{})
-      await Promise.all(memberAccountIds.map(async(id:string)=>{
-        if(g.members.some((m:any)=>m.accountId===id))return
+      const waiting=memberAccountIds.filter((id:string)=>!g.members.some((m:any)=>m.accountId===id))
+      const invite=waiting.length?await gateway(endpoint(g)+'/invite',{}):null
+      await Promise.all(waiting.map(async(id:string)=>{
         try{await join(g,id,invite)}catch(e:any){errors.push({step:'join:'+id,code:e.code||'JOIN_FAILED'})}
       }))
       if(!errors.length){
         step='promote'
         const accountId=memberAccountIds[0]
-        for(let i=0;i<2;i++){
-          try{await gateway(endpoint(g)+'/promote',{byAccountId:creatorAccountId,accountId});break}
-          catch(e:any){if(i||e.code!=='NOT_MEMBER_YET')throw e;await sleep(200)}
+        while(!g.members.some((m:any)=>m.accountId===accountId&&m.role==='admin')){
+          const attempt=await tx(s=>{
+            const row=s.jobs[j.id]
+            if(row.promoteAttempts>=2)fail(409,'PROMOTE_UNCONFIRMED')
+            return row.promoteAttempts=(row.promoteAttempts||0)+1
+          })
+          try{
+            await gateway(endpoint(g)+'/promote',{byAccountId:creatorAccountId,accountId})
+            await tx(s=>addMember(s,s.groups[g.id],accountId,'admin'))
+            break
+          }catch(e:any){if(attempt>=2||e.code!=='NOT_MEMBER_YET')throw e;await sleep(200)}
         }
-        await tx(s=>addMember(s,s.groups[g.id],accountId,'admin'))
       }
     }
   }catch(e:any){errors.push({step,code:e.code||'JOB_FAILED'})}

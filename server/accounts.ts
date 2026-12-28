@@ -3,7 +3,7 @@ export const terminal=(s:string)=>s==='suspended'||s==='session_expired'
 const legal:Record<string,string[]>={
  idle:['online','suspended','session_expired'],
  online:['idle','rate_limited','disconnected','suspended','session_expired'],
- rate_limited:['idle','online','disconnected','suspended','session_expired'],
+ rate_limited:['online','disconnected','suspended','session_expired'],
  disconnected:['idle','online','suspended','session_expired']
 }
 export function change(s:any,a:any,to:string,delay=0){
@@ -16,6 +16,7 @@ export function change(s:any,a:any,to:string,delay=0){
   for(const m of Object.values<any>(s.messages)){
     if(m.accountId!==a.id||m.deliveryStatus!=='queued')continue
     m.deliveryStatus='cancelled'; m.failCode='ACCOUNT_TERMINAL'
+    emit(s,'message',{groupId:m.groupId,msgId:m.msgId,isOwn:true,clientMsgId:m.clientMsgId,deliveryStatus:m.deliveryStatus})
     for(const r of Object.values<any>(s.sequenceRuns))for(const step of r.steps)
       if(step.clientMsgId===m.clientMsgId){step.status='skipped';step.sentAt=new Date().toISOString()}
   }
@@ -57,8 +58,14 @@ export async function accountAction(id:string,action:string,b:any){
       change(s,row,to,30)
       return {status:to,platformUserId}
     })
-  }catch(e){
-    await tx(s=>{const row=s.accounts[id];if(row.pending===ticket)delete row.pending})
+  }catch(e:any){
+    await tx(s=>{
+      const row=s.accounts[id]
+      if(row.pending===ticket)delete row.pending
+      if(e.code==='ACCOUNT_SUSPENDED'||e.code==='SESSION_EXPIRED')
+        change(s,row,e.code==='ACCOUNT_SUSPENDED'?'suspended':'session_expired')
+    })
+    if(e.status===401||e.status===403)fail(409,e.code)
     throw e
   }
 }

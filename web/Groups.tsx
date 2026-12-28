@@ -173,6 +173,14 @@ const when = (d?: string) =>
       : new Date(d).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
     : ''
 const keyOf = (m: Msg) => m.clientMsgId || m.msgId!
+// An echo may arrive before its receipt. Once paired, keep the canonical outbox row.
+function mergeTimeline(rows: Msg[]) {
+  const byKey = new Map(rows.map(m => [keyOf(m), m]))
+  for (const m of byKey.values()) {
+    if (m.clientMsgId && m.msgId && !byKey.get(m.msgId)?.clientMsgId) byKey.delete(m.msgId)
+  }
+  return [...byKey.values()]
+}
 const errorText = (e: unknown) => (e instanceof Error ? e.message : '请求未完成，请重试')
 const glyphs = {
   chat: 'M21 11a9 9 0 0 1-12 9l-6 1 1-5A9 9 0 1 1 21 11Z',
@@ -714,9 +722,7 @@ export default function Groups(props: Props) {
         const el = chat.current
         if (!el || el.scrollHeight - el.scrollTop - el.clientHeight < 80) scroll.current = 0
         setMessages((old) => {
-          const combined = new Map(old.map((m) => [keyOf(m), m]))
-          for (const m of page.items as Msg[]) combined.set(keyOf(m), m)
-          return [...combined.values()].sort(order)
+          return mergeTimeline([...old, ...page.items]).sort(order)
         })
         if (!initialized.current) {
           mark(page.nextCursor || '')
@@ -788,7 +794,7 @@ export default function Groups(props: Props) {
       if (el) scroll.current = el.scrollHeight - el.scrollTop
       initialized.current = true
       setMessages((old) =>
-        [...new Map([...page.items, ...old].map((m: Msg) => [keyOf(m), m])).values()].sort(order),
+        mergeTimeline([...page.items, ...old]).sort(order),
       )
       mark(page.nextCursor && page.nextCursor !== targetCursor ? page.nextCursor : '')
     } catch (e) {

@@ -45,6 +45,7 @@ async function loadScheduler() {
     const mod = await import(url.href)
     route = mod.sequenceRoute
     tick = mod.tickSequences
+    if (state) mod.resumeSequences(state)
   } finally {
     hooks.deregister()
   }
@@ -173,6 +174,9 @@ test('reload reschedules only the overdue step, skipped timestamp starts next de
   t.mock.timers.tick(60000)
   await loadScheduler()
   await tick()
+  assert.equal(detail(id).steps[0].scheduledAt, new Date(Date.now() + 1000).toISOString())
+  assert.equal(detail(id).steps[0].status, 'pending')
+  t.mock.timers.tick(1000)
   await tick()
   const steps = detail(id).steps
   assert.equal(steps[0].scheduledAt, new Date().toISOString())

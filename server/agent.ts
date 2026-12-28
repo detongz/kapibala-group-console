@@ -115,6 +115,7 @@ function start(s: any, group: any, batch: TriggerMessage[]) {
     protocolErrors: 0, elapsedMs: 0, startedAt: new Date().toISOString(), endedAt: null,
   }
   s.runs[run.id] = run
+  clocks.set(run.id, performance.now())
   group.activeAgentRunId = run.id
   notify(s, run)
 }

@@ -28,7 +28,7 @@ export function markSent(s:any,m:any,receipt:any){
     Object.assign(m,{mediaUrl,localFilePath,mediaState,mediaAttempts,mediaRetryAt})
   }
   delete s.messages[duplicate]
-  Object.assign(m,{msgId:receipt.msgId,sentAt:iso(receipt.sentAt),deliveryStatus:'sent',failCode:null})
+  Object.assign(m,{msgId:receipt.msgId,sentAt:iso(receipt.sentAt),confirmedAt:iso(),deliveryStatus:'sent',failCode:null})
   notify(s,m)
 }
 export function failed(s:any,m:any,code:string){
@@ -50,6 +50,7 @@ async function deliver(id:string){
     const m=s.messages[id],a=s.accounts[m.accountId],g=s.groups[m.groupId]
     const path='/groups/'+encodeURIComponent(g.gatewayGroupId)
     if(m.deliveryStatus==='queued'){
+      if(g.status!=='active'){failed(s,m,'GROUP_UNREACHABLE');return}
       if(a.status==='rate_limited'||a.pending)return
       if(a.status!=='online'){failed(s,m,terminal(a.status)?'ACCOUNT_TERMINAL':'ACCOUNT_OFFLINE');return}
       // Persist the intent before making the non-idempotent HTTP call.
@@ -70,7 +71,9 @@ async function deliver(id:string){
         const row=s.messages[id]
         if(row.deliveryStatus!=='unknown')return
         if(e.status!==404){row.queryAfter=Date.now()+400;return}
-        if(row.attempts<2){row.deliveryStatus='queued';notify(s,row)}
+        if(s.groups[row.groupId]?.status!=='active')failed(s,row,'GROUP_UNREACHABLE')
+        else if(terminal(s.accounts[row.accountId]?.status))failed(s,row,'ACCOUNT_TERMINAL')
+        else if(row.attempts<2){row.deliveryStatus='queued';notify(s,row)}
         else failed(s,row,'NETWORK_TIMEOUT')
       })
     }
@@ -87,8 +90,10 @@ async function deliver(id:string){
       const row=s.messages[id]
       if(row.deliveryStatus!=='unknown')return
       if(e.status===429){
-        row.deliveryStatus='queued';row.attempts--
         const a=s.accounts[row.accountId]
+        if(terminal(a.status)){failed(s,row,'ACCOUNT_TERMINAL');return}
+        if(s.groups[row.groupId]?.status!=='active'){failed(s,row,'GROUP_UNREACHABLE');return}
+        row.deliveryStatus='queued';row.attempts--
         if(a.status==='online')change(s,a,'rate_limited',Math.max(1,Number(e.extra?.retryAfterSeconds)||1))
       }else if(!e.status||e.status>=500){
         row.queryAfter=Date.now()+2050
@@ -109,7 +114,7 @@ export async function tickOutbox(){
   if(next.rates.length)await tx(s=>{
     for(const a of next.rates){
       const row=s.accounts[a.id]
-      if(row.status==='rate_limited'&&Date.parse(row.rateLimitedUntil)<=Date.now())change(s,row,'online')
+      if(!row.pending&&row.status==='rate_limited'&&Date.parse(row.rateLimitedUntil)<=Date.now())change(s,row,'online')
     }
   })
   for(const m of next.rows)if(!busy.has(m.accountId)){

@@ -117,7 +117,7 @@ export function sequenceRoute(s: any, method: string, path: string, body: any): 
   const group = s.groups[groupId]
   const runs = (Object.values(s.sequenceRuns) as Run[]).filter(run => run.groupId === groupId)
   if (method === 'GET') {
-    return { status: 200, body: runs.reverse().map(({ id, sequenceId, status, startedAt }) =>
+    return { status: 200, body: runs.sort((a,b) => b.startedAt.localeCompare(a.startedAt)).map(({ id, sequenceId, status, startedAt }) =>
       ({ id, sequenceId, status, startedAt })) }
   }
   if (group.status !== 'active') fail(409, 'GROUP_NOT_ACTIVE')
@@ -154,7 +154,22 @@ function selectAccount(s: any, members: Member[], role: Role) {
 }
 
 // Only the current step has a deadline. A restored run must never replay an accepted message.
-const loadedAt = Date.now()
+export function resumeSequences(s: any, now = Date.now()) {
+  for (const run of Object.values(s.sequenceRuns) as Run[]) {
+    if (run.status !== 'running') continue
+    let step = run.steps[run.currentStepIndex - 1]
+    // A receipt or terminal cancellation may have committed just before shutdown.
+    if (step?.status === 'skipped' || (step?.status === 'accepted' && ready(s, run, now))) {
+      advance(s, run, now)
+      if (run.status !== 'running') continue
+      step = run.steps[run.currentStepIndex - 1]
+    }
+    if (step?.status === 'pending' && step.scheduledAt && Date.parse(step.scheduledAt) < now) {
+      schedule(step, now)
+      notify(s, run)
+    }
+  }
+}
 function ready(s: any, run: Run, now: number) {
   if (run.status !== 'running') return false
   if (s.groups[run.groupId]?.status !== 'active') return true
@@ -185,7 +200,6 @@ function advance(s: any, run: Run, now: number) {
       step.sentAt = message.sentAt ?? new Date(now).toISOString()
     }
   } else {
-    if (Date.parse(step.scheduledAt!) < loadedAt) step.scheduledAt = new Date(now).toISOString()
     const accountId = selectAccount(s, group.members, step.accountRole)
     if (step.status === 'skipped') {
       step.sentAt ??= new Date(now).toISOString()
@@ -211,7 +225,8 @@ function advance(s: any, run: Run, now: number) {
     if (!next) run.status = 'finished'
     else {
       run.currentStepIndex++
-      schedule(next, step.status === 'sent' ? now : Date.parse(step.sentAt!))
+      const confirmed = step.clientMsgId && s.messages[step.clientMsgId]?.confirmedAt
+      schedule(next, step.status === 'sent' ? (confirmed ? Date.parse(confirmed) : now) : Date.parse(step.sentAt!))
     }
   }
   notify(s, run)
