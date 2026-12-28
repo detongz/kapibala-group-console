@@ -32,6 +32,10 @@ type TriggerMessage = {
   sentAt: string
 }
 type Step = {
+  executionState?: string
+  auditAttempts?: number
+  clientMsgId?: string
+  reused?: boolean
   kind: 'tool_use' | 'final' | 'protocol_error'
   toolUseId: string | null
   name: string | null
@@ -131,6 +135,10 @@ function end(s: any, run: Run, status: Run['status'], reason: string, summary = 
   run.endReason = reason
   run.summary = summary
   run.endedAt = new Date().toISOString()
+  if (run.pending) {
+    const step = run.steps.at(-1)!
+    step.executionState = run.pending.kickStarted ? 'reconciling' : run.pending.clientMsgId ? 'unknown' : status
+  }
   run.pending = null
   notify(s, run)
   const group = s.groups[run.groupId]
@@ -168,7 +176,10 @@ function update<T>(id: string, fn: (s: any, run: Run, group: any) => T): Promise
     const run: Run = s.runs[id]
     if (run?.status !== 'running') return
     charge(run)
+    const progress = () => [run.steps.length, run.steps.at(-1)?.executionState, run.pending?.auditAttempts].join('/')
+    const previous = progress()
     const value = fn(s, run, s.groups[run.groupId])
+    if (run.status === 'running' && previous !== progress()) notify(s, run)
     if (run.status === 'running') stop(s, run)
     if (run.status !== 'running') clocks.delete(id)
     return value
@@ -225,6 +236,9 @@ function complete(run: Run, result: Result) {
   step.resultSummary = clip(content, 200)
   step.isError = typeof result.code === 'string'
   step.errorCode = step.isError ? String(result.code) : null
+  step.executionState = result.code === 'AUDIT_BLOCKED' ? 'blocked'
+    : result.code === 'SEND_TIMEOUT' ? 'unknown'
+    : step.isError ? 'failed' : String(result.deliveryStatus ?? 'completed')
   run.messages.push({ role: 'user', content: [{
     type: 'tool_result', tool_use_id: step.toolUseId, is_error: step.isError, content,
   }] })
@@ -310,6 +324,8 @@ function recordTurn(s: any, run: Run, response: ResponseData) {
     return finish(s, run, input.summary)
   }
   if (name === 'get_recent_messages') return complete(run, recent(s, run.groupId, input.limit))
+  step.executionState = 'pending'
+  step.auditAttempts = 0
   run.pending = { auditAttempts: 0 }
 }
 
@@ -352,11 +368,19 @@ function plan(s: any, run: Run, group: any): Action | undefined {
     if (previous) {
       const { clientMsgId } = previous
       const msg = s.messages[clientMsgId]
+      step.reused = true
+      step.clientMsgId = clientMsgId
       complete(run, delivery(msg, clientMsgId) ?? { clientMsgId, deliveryStatus: msg.deliveryStatus })
       return
     }
   } else if (!group.autoKickEnabled) {
     complete(run, error('POLICY_DENIED'))
+    return
+  }
+  if (kick && run.steps.slice(0, -1).some(prior => prior.name === 'kick_user' &&
+      prior.input?.platform_user_id === targetPlatformUserId && prior.executionState === 'completed')) {
+    step.reused = true
+    complete(run, { kicked: true })
     return
   }
   const byAccountId = account(s, group, kick)
@@ -372,7 +396,8 @@ function plan(s: any, run: Run, group: any): Action | undefined {
       end(s, run, 'blocked', 'audit_blocked')
       return
     }
-    pending.auditAttempts++
+    step.executionState = 'auditing'
+    step.auditAttempts = ++pending.auditAttempts
     const text = kick
       ? JSON.stringify({ action: 'kick', platform_user_id: targetPlatformUserId, reason: input.reason })
       : input.text
@@ -380,6 +405,7 @@ function plan(s: any, run: Run, group: any): Action | undefined {
   }
   if (kick) {
     // Commit the intent first. Recovery may verify membership, never replay the POST.
+    step.executionState = 'reconciling'
     pending.kickStarted = true
     // On takeover, allow the original 5s request and the 2s convergence window.
     pending.confirmAfter = Date.now() + 7050
@@ -393,6 +419,8 @@ function plan(s: any, run: Run, group: any): Action | undefined {
     complete(run, error(code === 'GROUP_UNREACHABLE' || code === 'NO_AVAILABLE_ACCOUNT' ? code : 'SEND_FAILED'))
     return
   }
+  step.clientMsgId = clientMsgId
+  step.executionState = 'queued'
   pending.clientMsgId = clientMsgId
   run.sends.push({ key: input.idempotency_key, clientMsgId })
   return { kind: 'send', clientMsgId }

@@ -130,6 +130,10 @@ test('a repeated key survives leader restart and skips the second audit and enqu
   f.tool('send_message', input)
   await f.tick()
   assert.equal(f.sent(), 1)
+  assert.equal(f.run().steps[0].auditAttempts, 1)
+  assert.equal(f.run().steps[1].auditAttempts, 0)
+  assert.equal(f.run().steps[1].reused, true)
+  assert.equal(f.run().steps[1].clientMsgId, f.run().steps[0].clientMsgId)
   assert.equal(f.calls['audit']?.length, 1)
   assert.deepEqual(JSON.parse(f.run().messages.at(-1).content[0].content), {
     clientMsgId: 'client-1',
@@ -356,4 +360,20 @@ test('audit request lost on third attempt never results in a fourth call', async
   assert.equal(f.run().status, 'blocked')
   assert.equal(f.calls.audit.length, 3)
   assert.equal(f.sent(), 0)
+})
+
+test('a new tool ID targeting an already removed member returns the prior effect in the same run', async (t) => {
+  const f = await fixture(t)
+  const target = { platform_user_id: 'guest', reason: 'test' }
+  f.responses.kick = { kicked: true }
+  f.tool('kick_user', target)
+  await f.tick()
+  await f.restart()
+  f.tool('kick_user', target)
+  await f.tick()
+  assert.equal(f.calls.kick.length, 1)
+  assert.equal(f.calls.audit.length, 1)
+  assert.equal(f.run().steps[1].reused, true)
+  assert.equal(f.run().steps[1].executionState, 'completed')
+  assert.deepEqual(JSON.parse(f.run().messages.at(-1).content[0].content), { kicked: true })
 })

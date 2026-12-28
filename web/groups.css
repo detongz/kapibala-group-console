@@ -2519,3 +2519,51 @@ dialog::backdrop {
   font-size: 12px;
   line-height: 1.35;
 }
+.trace-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pill.info {
+  background: var(--info-soft);
+  color: var(--info);
+}
+.trace-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.trace-meta-row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #eeeff8;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.trace-reconcile-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff7eb;
+  border: 1px solid #f4d99b;
+  color: #8d541c;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.trace-step--warn {
+  border-color: #f4d99b;
+  background: #fffdf7;
+}
+.trace-step--blocked {
+  border-color: #f5c2c2;
+  background: #fff9f9;
+}
+.trace-pending-pre {
+  color: var(--ink-muted);
+  font-style: italic;
+}

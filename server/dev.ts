@@ -24,7 +24,10 @@ server.on('request',async(req,res)=>{
   try{
     if(req.headers.origin&&new URL(req.headers.origin).host!==req.headers.host)fail(403,'FORBIDDEN')
     if(path==='/api/health'&&method==='GET')return send({ok:true,schemaVersion})
-    if(path==='/_dev/clock')return send({time:(await pool.query('select clock_timestamp() as time')).rows[0].time})
+    if(path==='/_dev/clock'){
+    try{return send({time:(await pool.query('select clock_timestamp() as time')).rows[0].time})}
+    catch{return send({time:null},503)}
+  }
     let data='',b:any={}
     req.setEncoding('utf8')
     for await(const part of req){data+=part;if(data.length>262144)fail(413,'TOO_LARGE')}

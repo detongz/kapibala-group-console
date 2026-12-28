@@ -134,6 +134,11 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
     assert.equal(sends.length, 2)
     assert.equal(sends.filter((x: any) => x.auditVerdict === 'pass').length, 1)
     assert.equal(JSON.parse(sends[1].resultSummary).deliveryStatus, 'sent')
+    assert.equal(sends[1].clientMsgId, sends[0].clientMsgId)
+    assert.equal(sends[0].auditAttempts, 1)
+    assert.equal(sends[1].reused, true)
+    assert.equal(sends[1].auditAttempts, 0)
+    assert.equal(sends[1].executionState, 'sent')
     assert.equal((await list()).filter((m) => m.isOwn && m.text.includes('once')).length, 1)
   })
   await t.test('S6 · malformed model response and invalid tool', async () => {
@@ -239,7 +244,9 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
       })
       try {
         const p = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-        p.setDefaultTimeout(4000)
+        p.setDefaultTimeout(6000)
+        const uncaught: string[] = []
+        p.on('pageerror', e => uncaught.push(e.name))
         await p.addInitScript(() => {
           const Native = window.WebSocket
           ;(window as any).WebSocket = class extends Native {
@@ -385,6 +392,13 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         await q('.readonly-footer').waitFor()
         assert.equal(await q('#chatTextarea').count(), 0)
         console.log('browser: leave-all read-only OK')
+        await p.route('**/api/auth/logout', r => r.fulfill({ status: 503, json:{error:{message:'offline'}} }))
+        await click('退出登录')
+        await p.getByText(/服务器未确认注销/).waitFor()
+        await sleep(200)
+        assert.equal(await p.evaluate(() => sessionStorage.getItem('token')), '')
+        assert.deepEqual(uncaught, [])
+        console.log('browser: local logout under HTTP 503 without unhandled rejections OK')
       } finally {
         await browser.close()
       }

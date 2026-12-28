@@ -119,16 +119,21 @@ function timeline(s:any,id:string,q:URLSearchParams){
   const items=rows.slice(0,limit).map(({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode})=>({agentRunId:related.get(clientMsgId),scheduled:planned.has(clientMsgId),msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode}))
   return {items,nextCursor:rows.length>limit?Buffer.from(key(rows[limit-1])).toString('base64url'):null}
 }
-function runInfo(r:any,detail=false){
+function runInfo(r:any,messages?:Record<string,any>){
   const {id,groupId,status,endReason,summary,startedAt,endedAt,steps}=r
-  return {id,groupId,status,endReason,summary,startedAt,endedAt,...detail?{steps}:{}}
+  return {id,groupId,status,endReason,summary,startedAt,endedAt,...(messages ? {steps:steps.map((step:any)=>{
+    const receipt=step.clientMsgId && messages[step.clientMsgId]
+    if(!receipt)return step
+    // Preserve the original tool result in history while showing the latest receipt.
+    return {...step,executionState:receipt.deliveryStatus}
+  })}:{})}
 }
 export async function route(method:string,u:URL,b:any){
   const path=u.pathname
   const [, ,root,id,action]=path.split('/')
   const ok=(body:any,status=200)=>({body,status})
   if(root==='sequences'||root==='sequence-runs'||action==='sequence-runs')return tx(s=>sequenceRoute(s,method,path,b))
-  if(root==='agent-runs'&&method==='GET')return read(s=>ok(runInfo(get(s.runs,id,'RUN_NOT_FOUND'),true)))
+  if(root==='agent-runs'&&method==='GET')return read(s=>ok(runInfo(get(s.runs,id,'RUN_NOT_FOUND'),s.messages)))
   if(root==='jobs'&&method==='GET')return read(s=>ok(get(s.jobs,id,'JOB_NOT_FOUND')))
   if(root!=='groups')return
   if(!id&&method==='GET')return read(s=>{

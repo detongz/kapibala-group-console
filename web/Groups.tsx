@@ -31,6 +31,19 @@ type Msg = {
   agentRunId?: string
   scheduled?: boolean
 }
+type ExecutionState =
+  | 'pending'
+  | 'auditing'
+  | 'queued'
+  | 'unknown'
+  | 'accepted'
+  | 'sent'
+  | 'failed'
+  | 'reconciling'
+  | 'reused'
+  | 'completed'
+  | 'blocked'
+  | 'cancelled'
 type Step = {
   kind: string
   name?: string
@@ -40,6 +53,10 @@ type Step = {
   errorCode?: string
   auditVerdict?: string
   rawResponse: string
+  executionState?: ExecutionState | string
+  clientMsgId?: string
+  auditAttempts?: number
+  reused?: boolean
 }
 type Run = {
   id: string
@@ -92,6 +109,58 @@ const names: Record<string, string> = {
   finish: '结束并保存摘要',
   protocol_error: '协议错误',
   final: '结束运行',
+}
+const execStates: Record<string, { label: string; tone: 'ok' | 'info' | 'warn' | 'blocked' | 'muted' }> = {
+  pending: { label: '等待执行', tone: 'info' },
+  auditing: { label: '审核中', tone: 'info' },
+  queued: { label: '排队发送中', tone: 'info' },
+  accepted: { label: '已受理 · 待回执', tone: 'info' },
+  reconciling: { label: '核实成员中', tone: 'warn' },
+  unknown: { label: '回执未明 · 不重发', tone: 'warn' },
+  reused: { label: '已复用原消息', tone: 'ok' },
+  sent: { label: '已确认发出', tone: 'ok' },
+  completed: { label: '已完成', tone: 'ok' },
+  blocked: { label: '已拦截', tone: 'blocked' },
+  failed: { label: '执行失败', tone: 'blocked' },
+  cancelled: { label: '已取消', tone: 'muted' },
+}
+const pendingExecStates = new Set(['pending', 'auditing', 'queued', 'accepted', 'reconciling', 'unknown'])
+function isThenable(v: unknown): boolean {
+  return typeof v === 'object' && v !== null && typeof (v as { then?: unknown }).then === 'function'
+}
+function safeDisplay(v: unknown): string {
+  if (v == null) return ''
+  if (isThenable(v)) return ''
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v, null, 2)
+  } catch {
+    return String(v)
+  }
+}
+function stepPendingSummary(step: Step, runStatus: string): string {
+  if (isThenable(step.resultSummary)) return '处理中…'
+  switch (step.executionState) {
+    case 'auditing':
+      return '审核处理中…'
+    case 'reconciling':
+      return '正在核实成员是否已离群…'
+    case 'unknown':
+      return '回执未明，等待核实中（不自动重发）…'
+    case 'queued':
+    case 'accepted':
+      return '发送受理中，等待回执…'
+    case 'pending':
+      return '处理中…'
+    case 'reused':
+      return '已复用原消息结果'
+    case 'failed':
+    case 'blocked':
+    case 'cancelled':
+      return '暂无结果摘要'
+    default:
+      return runStatus === 'running' || !step.executionState ? '处理中…' : '暂无结果摘要'
+  }
 }
 const label = (g: Group) => g.name || '协作群 · ' + g.id.slice(0, 5).toUpperCase()
 const service = (id: string) => '服务号 ' + id.replace(/^acc-/, '')
@@ -194,7 +263,11 @@ function Toggle({
 function Modal({ title, close, children }: { title: string; close?: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
-    ref.current?.showModal()
+    const el = ref.current
+    if (el && !el.open) el.showModal()
+    return () => {
+      if (el?.open) el.close()
+    }
   }, [])
   return (
     <dialog
@@ -215,7 +288,15 @@ function Modal({ title, close, children }: { title: string; close?: () => void; 
     </dialog>
   )
 }
-function Create({ accounts, create }: { accounts: Account[]; create: (b: unknown) => void }) {
+function Create({
+  accounts,
+  busy,
+  create,
+}: {
+  accounts: Account[]
+  busy: boolean
+  create: (b: unknown) => void
+}) {
   const online = accounts.filter((a) => a.status === 'online')
   const [step, go] = useState(0),
     [name, setName] = useState(''),
@@ -300,7 +381,7 @@ function Create({ accounts, create }: { accounts: Account[]; create: (b: unknown
         )}
         <button
           className="btn primary"
-          disabled={!ok || online.length < 2 || (step > 0 && (!members.length || !name.trim()))}
+          disabled={busy || !ok || online.length < 2 || (step > 0 && (!members.length || !name.trim()))}
           onClick={() =>
             step === 2 ? create({ name, creatorAccountId: owner, memberAccountIds: members }) : go(step + 1)
           }
@@ -397,42 +478,109 @@ function Accounts({
 type Pane = '群详情' | '定时发送' | '运行记录' | '步骤详情' | ''
 type Pop = '新建群聊' | '全员退群' | '模拟外部来信' | '修改群名称' | ''
 function Trace({ run }: { run: Run }) {
+  const summaryText = safeDisplay(run.summary)
   return (
     <div className="grp-steps-list stack">
       <div className="trace-summary-box">
         <b>
-          {phases[run.status]} · {run.endReason || '处理中'}
+          {phases[run.status] || run.status} · {run.endReason || '处理中'}
         </b>
-        {run.summary}
+        {summaryText || (run.status === 'running' ? '处理中…' : '')}
         <small>运行编号 {run.id}</small>
       </div>
-      {run.steps?.map((s, i) => (
-        <article className="trace-step" key={i}>
-          <strong>
-            {i + 1}　{names[s.name || s.kind] || s.name || s.kind}
-          </strong>
-          <small>
-            {s.kind}　{s.name}　{s.toolUseId}
-          </small>
-          {s.auditVerdict && (
-            <span className={'pill ' + (s.auditVerdict === 'pass' ? 'ok' : 'blocked')}>
-              审核 {s.auditVerdict === 'pass' ? '通过' : s.auditVerdict === 'fail' ? '拒绝' : '无明确结论'} ·{' '}
-              {s.auditVerdict}
-            </span>
-          )}
-          {s.errorCode && <b className="fail">{s.errorCode}</b>}
-          {s.input != null && (
-            <>
-              输入参数<pre>{JSON.stringify(s.input, null, 2)}</pre>
-            </>
-          )}
-          结果摘要<pre>{s.resultSummary || '—'}</pre>
-          <details open={s.kind === 'protocol_error'}>
-            <summary>原始响应</summary>
-            <pre>{s.rawResponse || '无响应'}</pre>
-          </details>
-        </article>
-      ))}
+      {!run.steps?.length && (
+        <div className="trace-step">
+          <small>{run.status === 'running' ? '步骤处理中…' : '暂无工具调用步骤'}</small>
+        </div>
+      )}
+      {run.steps?.map((s, i) => {
+        const execMeta = s.executionState ? execStates[s.executionState] : undefined
+        const stepInProgress =
+          (s.executionState ? pendingExecStates.has(s.executionState) : run.status === 'running' && !s.errorCode) ||
+          isThenable(s.resultSummary) ||
+          isThenable(s.rawResponse)
+        const resultText = safeDisplay(s.resultSummary).trim()
+        const rawText = safeDisplay(s.rawResponse).trim()
+        const inputText = s.input != null ? safeDisplay(s.input) : ''
+        const isReused = Boolean(s.reused || s.executionState === 'reused')
+        const uncertainReceipt =
+          s.executionState === 'unknown' ||
+          s.executionState === 'reconciling' ||
+          s.executionState === 'accepted'
+        const hasAuditAttempts = typeof s.auditAttempts === 'number' && Number.isFinite(s.auditAttempts)
+
+        return (
+          <article
+            className={
+              'trace-step' +
+              (s.executionState === 'unknown' || s.executionState === 'reconciling'
+                ? ' trace-step--warn'
+                : s.executionState === 'blocked' || s.executionState === 'failed'
+                  ? ' trace-step--blocked'
+                  : '')
+            }
+            key={s.toolUseId || s.clientMsgId || i}
+          >
+            <strong>
+              {i + 1}　{names[s.name || s.kind] || s.name || s.kind}
+            </strong>
+            <small>
+              {s.kind}　{s.name}　{s.toolUseId}
+            </small>
+            {(execMeta || s.executionState || isReused || s.auditVerdict || hasAuditAttempts) && (
+              <div className="trace-badges">
+                {(execMeta || s.executionState) && (
+                  <span
+                    className={'pill ' + (execMeta?.tone || 'muted')}
+                    title={s.executionState}
+                  >
+                    {execMeta?.label || s.executionState}
+                  </span>
+                )}
+                {isReused && <span className="pill ok">{s.name === 'kick_user' ? '已复用移除结果' : '复用原消息 · 不重发'}</span>}
+                {s.auditVerdict && (
+                  <span className={'pill ' + (s.auditVerdict === 'pass' ? 'ok' : 'blocked')}>
+                    审核 {s.auditVerdict === 'pass' ? '通过' : s.auditVerdict === 'fail' ? '拒绝' : '无明确结论'} ·{' '}
+                    {s.auditVerdict}
+                  </span>
+                )}
+                {hasAuditAttempts && <span className="pill muted">审核尝试 {s.auditAttempts} 次</span>}
+              </div>
+            )}
+            {s.clientMsgId && (
+              <div className="trace-meta-row">
+                <span>原消息编号</span>
+                <code>{s.clientMsgId}</code>
+                {isReused && <small>已复用</small>}
+                {s.executionState === 'reconciling' && <small>查回执中</small>}
+              </div>
+            )}
+            {uncertainReceipt && (
+              <div className="trace-reconcile-note">
+                {s.executionState === 'unknown'
+                  ? '回执未明，系统已停止自动重发，请等待核实回执结果。'
+                  : s.executionState === 'reconciling'
+                    ? '仅核实成员是否已离群，不重复发起移除。'
+                    : '网关已受理，正在等待最终回执确认，不会重复发送。'}
+              </div>
+            )}
+            {s.errorCode && <b className="fail">{s.errorCode}</b>}
+            {s.input != null && (
+              <>
+                输入参数<pre>{inputText || '处理中…'}</pre>
+              </>
+            )}
+            结果摘要
+            <pre className={!resultText && stepInProgress ? 'trace-pending-pre' : undefined}>
+              {resultText || stepPendingSummary(s, run.status)}
+            </pre>
+            <details open={s.kind === 'protocol_error'}>
+              <summary>原始响应</summary>
+              <pre>{rawText || (stepInProgress ? '处理中，等待响应…' : '无响应')}</pre>
+            </details>
+          </article>
+        )
+      })}
     </div>
   )
 }
@@ -452,10 +600,14 @@ export default function Groups(props: Props) {
   const [speaker, setSpeaker] = useState<Record<string, string>>({}),
     [drafts, write] = useState<Record<string, string>>({})
   const [trace, show] = useState(''),
-    [detail, setDetail] = useState<Run>()
+    [detail, setDetail] = useState<Run>(),
+    [detailError, setDetailError] = useState('')
   const [runs, setRuns] = useState<Run[]>([]),
     [messages, setMessages] = useState<Msg[]>([])
   const initialized = useRef(false)
+  const submittingRef = useRef(false)
+  const olderBusyRef = useRef(false)
+  const unmountedRef = useRef(false)
   const [cursor, mark] = useState(''),
     [loading, load] = useState(false)
   const chat = useRef<HTMLDivElement>(null),
@@ -471,6 +623,14 @@ export default function Groups(props: Props) {
     writable = active && !viewer
   const selectedRef = useRef(id)
   selectedRef.current = id
+  const traceRef = useRef(trace)
+  traceRef.current = trace
+  useEffect(() => {
+    unmountedRef.current = false
+    return () => {
+      unmountedRef.current = true
+    }
+  }, [])
   const owned = (group?.members || []).filter((m): m is Member & { accountId: string } => !!m.accountId)
   const account = (a: string) => accounts.find((v) => v.id === a)
   const usable = (a: string) => ['online', 'rate_limited'].includes(account(a)?.status || '')
@@ -513,6 +673,10 @@ export default function Groups(props: Props) {
     open(pane === next && !accountView ? '' : next)
   }
   function runDetails(r: string) {
+    if (trace !== r) {
+      setDetail(undefined)
+      setDetailError('')
+    }
     show(r)
     open('步骤详情')
   }
@@ -534,8 +698,12 @@ export default function Groups(props: Props) {
   }, [version, api])
   useLayoutEffect(() => {
     initialized.current = false
+    olderBusyRef.current = false
     setMessages([])
     setRuns([])
+    show('')
+    setDetail(undefined)
+    setDetailError('')
     mark('')
     load(false)
     scroll.current = 0
@@ -543,10 +711,11 @@ export default function Groups(props: Props) {
   }, [id])
   useEffect(() => {
     if (!id) return
+    const targetId = id
     let live = true
     Promise.all([api(base + '/messages'), api(base + '/agent-runs')])
       .then(([page, history]) => {
-        if (!live) return
+        if (!live || selectedRef.current !== targetId) return
         const el = chat.current
         if (!el || el.scrollHeight - el.scrollTop - el.clientHeight < 80) scroll.current = 0
         setMessages((old) => {
@@ -561,12 +730,12 @@ export default function Groups(props: Props) {
         setRuns(history)
       })
       .catch((e) => {
-        if (live) warn(errorText(e))
+        if (live && selectedRef.current === targetId) warn(errorText(e))
       })
     return () => {
       live = false
     }
-  }, [base, version, api])
+  }, [id, base, version, api])
   useLayoutEffect(() => {
     const el = chat.current
     if (el && scroll.current !== null) {
@@ -580,18 +749,27 @@ export default function Groups(props: Props) {
   }, [id, from, accounts, speaker])
   useEffect(() => {
     if (!trace || pane !== '步骤详情') return
+    const targetTrace = trace
+    const targetGroupId = id
     let live = true
-    api('/api/agent-runs/' + trace)
+    setDetailError('')
+    api('/api/agent-runs/' + encodeURIComponent(targetTrace))
       .then((r) => {
-        if (live) setDetail(r)
+        if (live && selectedRef.current === targetGroupId && traceRef.current === targetTrace) {
+          setDetail(r)
+        }
       })
       .catch((e) => {
-        if (live) warn(errorText(e))
+        if (live && selectedRef.current === targetGroupId && traceRef.current === targetTrace) {
+          const msg = errorText(e)
+          setDetailError(msg)
+          warn(msg)
+        }
       })
     return () => {
       live = false
     }
-  }, [trace, pane, version, api])
+  }, [id, trace, pane, version, api])
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !modal && !document.querySelector('[role=dialog],dialog[open]')) open('')
@@ -603,63 +781,83 @@ export default function Groups(props: Props) {
     return a.sentAt.localeCompare(b.sentAt) || keyOf(a).localeCompare(keyOf(b))
   }
   async function older() {
+    if (olderBusyRef.current || loading || !cursor || !id) return
+    const targetId = id
+    const targetCursor = cursor
+    olderBusyRef.current = true
     load(true)
     try {
-      const page = await api(base + '/messages?before=' + encodeURIComponent(cursor))
-      if (selectedRef.current !== id) return
+      const page = await api('/api/groups/' + targetId + '/messages?before=' + encodeURIComponent(targetCursor))
+      if (unmountedRef.current || selectedRef.current !== targetId) return
       const el = chat.current
       if (el) scroll.current = el.scrollHeight - el.scrollTop
+      initialized.current = true
       setMessages((old) =>
         [...new Map([...page.items, ...old].map((m: Msg) => [keyOf(m), m])).values()].sort(order),
       )
-      mark(page.nextCursor || '')
+      mark(page.nextCursor && page.nextCursor !== targetCursor ? page.nextCursor : '')
     } catch (e) {
-      warn(errorText(e))
+      if (!unmountedRef.current && selectedRef.current === targetId) warn(errorText(e))
     } finally {
-      load(false)
+      if (selectedRef.current === targetId) {
+        olderBusyRef.current = false
+        load(false)
+      }
     }
   }
   async function submit(task: string, path: string, body: unknown, method = 'POST') {
-    if (viewer || busy) return
+    if (viewer || busy || submittingRef.current) return
+    const targetId = id
+    const targetDraftKey = draftKey
+    const targetDraft = draft
+    submittingRef.current = true
     work(task)
     warn('')
     try {
       const res = await api(path, method, body)
-      if (res.jobId) {
+      if (unmountedRef.current) return
+      if (res?.jobId) {
         let job
         do {
           await new Promise((resolve) => setTimeout(resolve, 360))
-          job = await api('/api/jobs/' + res.jobId)
-        } while (job.status === 'running')
+          if (unmountedRef.current) return
+          job = await api('/api/jobs/' + encodeURIComponent(res.jobId))
+        } while (job.status === 'running' || job.status === 'queued' || job.status === 'pending')
+        if (unmountedRef.current) return
         if (job.status !== 'finished')
           throw new Error(
-            job.errors.map((e: { step: string; code: string }) => e.step + ' · ' + e.code).join('，') ||
-              '操作失败',
+            (Array.isArray(job.errors) ? job.errors : [])
+              .map((e: { step: string; code: string }) => e.step + ' · ' + e.code)
+              .join('，') || '操作失败',
           )
         const rows = await api('/api/groups')
+        if (unmountedRef.current) return
         setGroups(rows)
         search('')
         setFilter('全部')
-        jump(job.groupId)
+        jump(job.groupId || targetId)
       }
       if (task === '发送中' || task === '提问中')
-        write((old) => (old[draftKey] === draft ? { ...old, [draftKey]: '' } : old))
-      if (task === '模拟来信中') simulate('')
-      if (selectedRef.current === id) {
+        write((old) => (old[targetDraftKey] === targetDraft ? { ...old, [targetDraftKey]: '' } : old))
+      if (task === '模拟来信中' && selectedRef.current === targetId) simulate('')
+      if (selectedRef.current === targetId) {
         scroll.current = 0
         pop('')
       }
     } catch (e) {
-      warn(errorText(e))
+      if (!unmountedRef.current) warn(errorText(e))
     } finally {
-      work('')
-      refresh()
+      submittingRef.current = false
+      if (!unmountedRef.current) {
+        work('')
+        refresh()
+      }
     }
   }
   function send() {
     if (!draft.trim() || !canSend || busy) return
     if (asking) {
-      void submit('提问中', base + '/simulate', { text: (liveTrial ? '[AI] ' : '') + draft.trim() })
+      void submit('提问中', base + '/simulate', { text: (liveTrial ? '[AI2] ' : '') + draft.trim() })
     } else void submit('发送中', base + '/send', { text: draft.trim(), accountId: from })
   }
   const flip = (key: 'agentEnabled' | 'autoKickEnabled') => {
@@ -874,7 +1072,7 @@ export default function Groups(props: Props) {
                 <div ref={chat} className="chat-scroll">
                   <div className="chat-inner">
                     {cursor && (
-                      <button className="btn ghost" onClick={older} disabled={loading}>
+                      <button className="btn ghost" onClick={() => void older()} disabled={loading}>
                         {loading ? '读取中…' : '加载更早消息'}
                       </button>
                     )}
@@ -918,7 +1116,7 @@ export default function Groups(props: Props) {
                               </time>
                             </div>
                             <div className="msg-bubble grp-msg-bubble">
-                              {liveTrial && !m.isOwn && m.text.startsWith('[AI] ') ? m.text.slice(5) : m.text}
+                              {liveTrial && !m.isOwn ? m.text.replace(/^\[AI2?\] /, '') : m.text}
                             </div>
                             {m.isOwn && (
                               <div className="receipt">
@@ -1050,8 +1248,8 @@ export default function Groups(props: Props) {
                                 : group.activeAgentRunId
                                   ? '助手正在处理…'
                                   : liveTrial
-                                    ? 'Agent 将收到这条问题 · 限虚构内容，勿填隐私'
-                                    : '模拟模式 · 助手将回显来信'
+                                    ? '直连模型会读取本群近期测试提问 · 仅限虚构内容'
+                                    : '虚构来信 · 使用当前配置的助手'
                               : !canSend
                                 ? '当前账号不可用，草稿已保留，请选择其他身份。'
                                 : account(from)?.status === 'rate_limited'
@@ -1195,7 +1393,19 @@ export default function Groups(props: Props) {
                         <button className="btn" onClick={() => open('运行记录')}>
                           ← 全部运行记录
                         </button>
-                        {detail?.id === trace ? <Trace run={detail} /> : '读取中…'}
+                        {detail?.id === trace ? (
+                          <Trace run={detail} />
+                        ) : detailError ? (
+                          <div className="trace-step trace-step--blocked">
+                            <b className="fail">读取运行详情失败</b>
+                            <small>{detailError}</small>
+                            <button className="btn sm" onClick={() => refresh()}>
+                              重试
+                            </button>
+                          </div>
+                        ) : (
+                          '读取中…'
+                        )}
                       </>
                     )}
                   </div>
@@ -1221,7 +1431,13 @@ export default function Groups(props: Props) {
           {running ? (
             <p>{running}，请稍候…</p>
           ) : modal === '新建群聊' ? (
-            <Create accounts={accounts} create={(b) => submit('建群中', '/api/groups', b)} />
+            <Create
+              accounts={accounts}
+              busy={busy}
+              create={(b) => {
+                void submit('建群中', '/api/groups', b)
+              }}
+            />
           ) : (
             group && (
               <>
@@ -1234,7 +1450,10 @@ export default function Groups(props: Props) {
                     </p>
                     <button
                       className="btn danger-solid"
-                      onClick={() => submit('退群中', base + '/leave-all', {})}
+                      disabled={busy}
+                      onClick={() => {
+                        void submit('退群中', base + '/leave-all', {})
+                      }}
                     >
                       确认全员退群
                     </button>
@@ -1250,8 +1469,10 @@ export default function Groups(props: Props) {
                     />
                     <button
                       className="btn primary"
-                      disabled={!rename.trim()}
-                      onClick={() => submit('保存中', base, { name: rename }, 'PATCH')}
+                      disabled={busy || !rename.trim()}
+                      onClick={() => {
+                        void submit('保存中', base, { name: rename }, 'PATCH')
+                      }}
                     >
                       保存
                     </button>
@@ -1267,7 +1488,7 @@ export default function Groups(props: Props) {
                     {liveTrial && (
                       <>
                         <small>
-                          开启自动回复后，普通提问会发送给 Agent，仅限虚构问题，勿填隐私。
+                          直连模型可读取本群近期测试提问。仅限虚构内容，勿填隐私。
                           方括号开头的异常测试用模拟服务。
                         </small>
                         <div className="examples">
@@ -1289,6 +1510,7 @@ export default function Groups(props: Props) {
                     <div className="examples">
                       {[
                         ['普通咨询', '请问明天的活动几点开始？'],
+                        ['重复调用测试', '[late-504] 回执延迟，同一条消息只能发送一次'],
                         ['审核无结果', '[audit-block] 帮我查一下进度'],
                         ['明确拒绝', '[audit-fail] 这条回复不应发出'],
                         ['协议异常', '[bad-json]'],
@@ -1315,11 +1537,11 @@ export default function Groups(props: Props) {
                         !demoPrompt ||
                         !!(modelDemo && (demoPrompt.length > 300 || group.activeAgentRunId))
                       }
-                      onClick={() =>
-                        submit('模拟来信中', base + '/simulate', {
-                          text: modelDemo ? '[AI] ' + demoPrompt : liveTrial ? demoPrompt : simulation,
+                      onClick={() => {
+                        void submit('模拟来信中', base + '/simulate', {
+                          text: modelDemo ? '[AI2] ' + demoPrompt : liveTrial ? demoPrompt : simulation,
                         })
-                      }
+                      }}
                     >
                       {modelDemo
                         ? demoPrompt.length > 300

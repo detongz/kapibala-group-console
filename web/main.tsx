@@ -210,13 +210,16 @@ function App() {
         connected={connected}
         refresh={() => update((n) => n + 1)}
         logout={async () => {
+          let message = ''
           try {
             await api('/api/auth/logout', 'POST')
+          } catch {
+            message = '本页已退出。服务器未确认注销，使用共享电脑请清除本站数据。'
           } finally {
             remember()
             setAccounts([])
             setUser('')
-            setError('')
+            setError(message)
             connectedTo(false)
           }
         }}
