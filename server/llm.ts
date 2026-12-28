@@ -2,7 +2,33 @@
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 
-type Config = { base: string; model: string; key: string; optInOnly?: boolean }
+type Config = {
+  provider?: 'anthropic' | 'openai'
+  base: string
+  model: string
+  key: string
+  optInOnly?: boolean
+}
+
+export function modelConfig(env = process.env): Config {
+  const provider = env.LLM_PROVIDER?.trim().toLowerCase()
+  if (provider === 'anthropic' || (!provider && env.ANTHROPIC_API_KEY)) {
+    return {
+      provider: 'anthropic',
+      base: env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com',
+      key: env.ANTHROPIC_API_KEY || '',
+      model: env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
+    }
+  }
+  if (provider && !['gemini', 'openai', 'openai-compatible'].includes(provider))
+    throw Error('Unsupported LLM_PROVIDER')
+  return {
+    provider: 'openai',
+    base: env.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: env.LLM_MODEL || '',
+    key: env.LLM_API_KEY || (!env.LLM_BASE_URL && env.GEMINI_API_KEY) || '',
+  }
+}
 const required: Record<string, string[]> = {
   get_recent_messages: ['limit'],
   send_message: ['text', 'idempotency_key'],
@@ -13,9 +39,10 @@ const prompt = `You are an operator for a fictional customer support group. Each
 function invalid(code: string): never {
   throw Object.assign(new Error(code), { validation: true })
 }
-export function history(messages: any[], optInOnly = false) {
+export function history(messages: any[], optInOnly = false, anthropic = false) {
   if (!Array.isArray(messages) || !messages.length || messages.length > 26) invalid('INVALID_MESSAGES')
-  const out: any[] = [{ role: 'system', content: prompt }]
+  const out: any[] = anthropic ? [] : [{ role: 'system', content: prompt }]
+  const used = new Set<string>()
   let outstanding = ''
   for (const [index, message] of messages.entries()) {
     if (!Array.isArray(message?.content) || message.content.length !== 1) invalid('INVALID_MESSAGES')
@@ -26,9 +53,14 @@ export function history(messages: any[], optInOnly = false) {
       b?.type === 'tool_use' &&
       !outstanding &&
       typeof b.id === 'string' &&
-      b.id
+      b.id && !used.has(b.id)
     ) {
       outstanding = b.id
+      used.add(b.id)
+      if (anthropic) {
+        out.push({ role: 'assistant', content: [{ type: 'tool_use', id: b.id, name: b.name, input: b.input }] })
+        continue
+      }
       const call: any = {
         id: b.id,
         type: 'function',
@@ -50,12 +82,16 @@ export function history(messages: any[], optInOnly = false) {
         if (Array.isArray(data.messages))
           content = JSON.stringify({
             messages: data.messages
-              .filter((m: any) => !m.isOwn && typeof m.text === 'string' && m.text.startsWith('[AI2] '))
+              .filter((m: any) => !m.isOwn && typeof m.text === 'string' && m.text.startsWith('[LLM] '))
               .map((m: any) => ({ text: m.text.slice(6, 306) })),
             truncated: true,
           })
       }
-      out.push({ role: 'tool', tool_call_id: outstanding, content })
+      if (anthropic) {
+        out.push({ role: 'user', content: [{
+          type: 'tool_result', tool_use_id: outstanding, content, is_error: b.is_error === true,
+        }] })
+      } else out.push({ role: 'tool', tool_call_id: outstanding, content })
       outstanding = ''
     } else if (message.role === 'user' && b?.type === 'text' && !outstanding && typeof b.text === 'string') {
       let content = b.text
@@ -65,13 +101,13 @@ export function history(messages: any[], optInOnly = false) {
           !Array.isArray(rows) ||
           !rows.length ||
           rows.some(
-            (m: any) => typeof m.text !== 'string' || !m.text.startsWith('[AI2] ') || m.text.length > 306,
+            (m: any) => typeof m.text !== 'string' || !m.text.startsWith('[LLM] ') || m.text.length > 306,
           )
         )
           invalid('NOT_OPTED_IN')
         content = JSON.stringify({ triggerMessages: rows.map((m: any) => ({ text: m.text.slice(6) })) })
       }
-      out.push({ role: 'user', content })
+      out.push({ role: 'user', content: anthropic ? [{ type: 'text', text: content }] : content })
     } else invalid('INVALID_MESSAGES')
   }
   if (outstanding) invalid('INVALID_MESSAGES')
@@ -114,6 +150,24 @@ export function translate(msg: any) {
     block.extra_content = { google: { thought_signature: c.extra_content.google.thought_signature } }
   return { stop_reason: 'tool_use', content: [block] }
 }
+export function translateAnthropic(data: any) {
+  if (!Array.isArray(data?.content)) throw Error('Malformed decision')
+  const calls = data.content.filter((block: any) => block?.type === 'tool_use')
+  // A reasoning or text preamble can precede the single actionable block.
+  if (data.stop_reason === 'tool_use' && calls.length === 1) {
+    const { id, name, input } = calls[0]
+    if (typeof id !== 'string' || !id.trim() || typeof name !== 'string' || !name.trim() ||
+        !input || typeof input !== 'object' || Array.isArray(input)) throw Error('Malformed call')
+    return { stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name, input }] }
+  }
+  if (data.stop_reason === 'end_turn' && !calls.length) {
+    const text = data.content
+      .filter((block: any) => block?.type === 'text' && typeof block.text === 'string')
+      .map((block: any) => block.text).join('\n')
+    if (text.trim()) return { stop_reason: 'end_turn', content: [{ type: 'text', text }] }
+  }
+  throw Error('Expected one complete decision')
+}
 export function audit(body: any) {
   if (typeof body?.text !== 'string' || typeof body.groupId !== 'string' || !body.groupId.trim())
     invalid('INVALID_AUDIT')
@@ -133,29 +187,42 @@ export function audit(body: any) {
 export async function turn(body: any, cfg: Config) {
   const tools = functions(body?.tools)
   if (typeof body.runId !== 'string' || !body.runId) invalid('INVALID_RUN')
-  const messages = history(body.messages, cfg.optInOnly)
-  const url = new URL(cfg.base.replace(/\/+$/, '') + '/chat/completions')
+  const anthropic = cfg.provider === 'anthropic'
+  const messages = history(body.messages, cfg.optInOnly, anthropic)
+  const base = cfg.base.replace(/\/+$/, '')
+  const url = new URL(anthropic ? base.replace(/\/v1$/, '') + '/v1/messages' : base + '/chat/completions')
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === '127.0.0.1'))
     throw Error('Use HTTPS')
+  const headers = new Headers({ 'Content-Type': 'application/json' })
+  if (anthropic) {
+    headers.set('x-api-key', cfg.key)
+    headers.set('anthropic-version', '2023-06-01')
+  } else headers.set('Authorization', 'Bearer ' + cfg.key)
   const r = await fetch(url, {
     method: 'POST',
     redirect: 'error',
     signal: AbortSignal.timeout(11500),
-    headers: { Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       model: cfg.model,
       messages,
-      tools,
-      tool_choice: 'auto',
+      ...(anthropic ? {
+        system: prompt,
+        tools: tools.map(({ function: f }) => ({
+          name: f.name, description: f.description, input_schema: f.parameters,
+        })),
+        tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+      } : { tools, tool_choice: 'auto' }),
       stream: false,
-      max_tokens: 600,
+      max_tokens: anthropic ? 4096 : 600,
     }),
   })
   if (!r.ok) throw Error('Provider failure')
   const data: any = await r.json()
-  return translate(data.choices?.[0]?.message)
+  return anthropic ? translateAnthropic(data) : translate(data.choices?.[0]?.message)
 }
 export function service(cfg: Config) {
+  if (cfg.provider === 'anthropic' && !cfg.key) throw Error('Set ANTHROPIC_API_KEY for the independent service')
   if (!cfg.key || !cfg.model) throw Error('Set LLM_API_KEY and LLM_MODEL for the independent service')
   return createServer(async (req, res) => {
     const reply = (status: number, data: object) => {
@@ -190,11 +257,7 @@ export function service(cfg: Config) {
   })
 }
 if (import.meta.main) {
-  const cfg = {
-    base: process.env.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: process.env.LLM_MODEL || '',
-    key: process.env.LLM_API_KEY || (!process.env.LLM_BASE_URL && process.env.GEMINI_API_KEY) || '',
-  }
+  const cfg = { ...modelConfig(), optInOnly: process.env.LLM_OPT_IN_ONLY === '1' }
   service(cfg).listen(Number(process.env.LLM_PORT || 15558), '127.0.0.1', () =>
     console.log('Independent model service ready on loopback'),
   )

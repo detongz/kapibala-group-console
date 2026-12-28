@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 const first = {
   role: 'user',
-  content: [{ type: 'text', text: JSON.stringify({ triggerMessages: [{ text: '[AI2] hello' }] }) }],
+  content: [{ type: 'text', text: JSON.stringify({ triggerMessages: [{ text: '[LLM] hello' }] }) }],
 }
 test('only declared functions, one decision, with matching result ID', () => {
   assert.throws(() => functions(tools.slice(0, 3)), /TOOLS_INVALID/)
@@ -34,10 +34,10 @@ test('consent filter forwards opted-in questions, never ordinary messages or ear
           tool_use_id: 'a',
           content: JSON.stringify({
             messages: [
-              { text: '[AI2] blue' },
+              { text: '[LLM] blue' },
               { text: 'private' },
-              { isOwn: true, text: '[AI2] staff' },
-              { text: '[AI] old' },
+              { isOwn: true, text: '[LLM] staff' },
+              { text: 'ordinary message' },
             ],
           }),
         },
