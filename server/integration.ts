@@ -359,6 +359,14 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         await p.waitForFunction(
           () => document.querySelector('[aria-label="自动回复"]')?.getAttribute('aria-checked') === 'true',
         )
+        await input.fill('服务号暂存')
+        await click('客户提问')
+        assert.equal(await input.inputValue(), '')
+        await input.fill('报价需要哪些资料？')
+        await click('模拟提问')
+        await q('.agent-bubble').filter({ hasText: '收到：报价需要哪些资料？' }).waitFor()
+        await q('.speaker-pill').first().click()
+        assert.equal(await input.inputValue(), '服务号暂存')
         await click('演示')
         await click('审核无结果')
         await click('模拟外部来信')

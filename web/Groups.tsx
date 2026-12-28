@@ -60,6 +60,7 @@ type Props = {
   busy: boolean
   connected: boolean
 }
+const liveTrial = (import.meta as any).env.VITE_OPT_IN === '1'
 const stateNames: Record<string, string> = {
   idle: '待连接',
   online: '在线',
@@ -474,9 +475,20 @@ export default function Groups(props: Props) {
   const account = (a: string) => accounts.find((v) => v.id === a)
   const usable = (a: string) => ['online', 'rate_limited'].includes(account(a)?.status || '')
   const from = speaker[id] || owned.find((m) => usable(m.accountId))?.accountId || owned[0]?.accountId || ''
-  const draftKey = id + '/' + from,
+  const [askingIn, askIn] = useState('')
+  const asking = askingIn === id && !!id && writable
+  const draftKey = id + '/' + (asking ? 'customer' : from),
     draft = drafts[draftKey] || ''
-  const canSend = writable && usable(from) && owned.some((m) => m.accountId === from)
+  const canSend =
+    writable &&
+    (asking
+      ? !!group?.agentEnabled && !group.activeAgentRunId
+      : usable(from) && owned.some((m) => m.accountId === from))
+  const demoPrompt = simulation
+    .trim()
+    .replace(/^\[AI\] /, '')
+    .trim()
+  const modelDemo = liveTrial && group?.agentEnabled && !demoPrompt.startsWith('[')
   const busy = !!running
   const matches = groups.filter(
     (g) =>
@@ -488,6 +500,7 @@ export default function Groups(props: Props) {
         .includes(query.trim().toLowerCase()),
   )
   function jump(target: string) {
+    askIn('')
     select(target)
     open('')
     pop('')
@@ -629,7 +642,8 @@ export default function Groups(props: Props) {
         setFilter('全部')
         jump(job.groupId)
       }
-      if (task === '发送中') write((old) => (old[draftKey] === draft ? { ...old, [draftKey]: '' } : old))
+      if (task === '发送中' || task === '提问中')
+        write((old) => (old[draftKey] === draft ? { ...old, [draftKey]: '' } : old))
       if (task === '模拟来信中') simulate('')
       if (selectedRef.current === id) {
         scroll.current = 0
@@ -643,8 +657,10 @@ export default function Groups(props: Props) {
     }
   }
   function send() {
-    if (draft.trim() && canSend)
-      void submit('发送中', base + '/send', { text: draft.trim(), accountId: from })
+    if (!draft.trim() || !canSend || busy) return
+    if (asking) {
+      void submit('提问中', base + '/simulate', { text: (liveTrial ? '[AI] ' : '') + draft.trim() })
+    } else void submit('发送中', base + '/send', { text: draft.trim(), accountId: from })
   }
   const flip = (key: 'agentEnabled' | 'autoKickEnabled') => {
     if (group) void submit('保存中', base, { [key]: !group[key] }, 'PATCH')
@@ -901,7 +917,9 @@ export default function Groups(props: Props) {
                                 {stamp(m.sentAt)}
                               </time>
                             </div>
-                            <div className="msg-bubble grp-msg-bubble">{m.text}</div>
+                            <div className="msg-bubble grp-msg-bubble">
+                              {liveTrial && !m.isOwn && m.text.startsWith('[AI] ') ? m.text.slice(5) : m.text}
+                            </div>
                             {m.isOwn && (
                               <div className="receipt">
                                 <small className={m.failCode ? 'fail' : ''} title={m.deliveryStatus}>
@@ -923,6 +941,19 @@ export default function Groups(props: Props) {
                         </div>
                       )
                     })}
+                    {asking &&
+                      !group.activeAgentRunId &&
+                      runs[0] &&
+                      (runs[0].status === 'failed' ||
+                        (runs[0].status === 'finished' &&
+                          !messages.some((m) => m.agentRunId === runs[0].id))) && (
+                        <button className="trace-trigger" onClick={() => runDetails(runs[0].id)}>
+                          {runs[0].status === 'failed'
+                            ? '本次调用失败，查看详情'
+                            : runs[0].summary || '本轮未发送，查看记录'}{' '}
+                          →
+                        </button>
+                      )}
                     {group.activeAgentRunId && (
                       <button className="trace-trigger" onClick={() => runDetails(group.activeAgentRunId!)}>
                         正在处理来信 · 查看步骤 →
@@ -937,6 +968,7 @@ export default function Groups(props: Props) {
                               id="takeOver"
                               onClick={() => {
                                 open('')
+                                askIn('')
                                 field.current?.focus()
                               }}
                             >
@@ -960,10 +992,13 @@ export default function Groups(props: Props) {
                         {owned.map((m) => (
                           <button
                             key={m.accountId}
-                            className={'speaker-pill ' + (from === m.accountId ? 'selected' : '')}
-                            aria-pressed={from === m.accountId}
+                            className={'speaker-pill ' + (!asking && from === m.accountId ? 'selected' : '')}
+                            aria-pressed={!asking && from === m.accountId}
                             disabled={!usable(m.accountId) || busy}
-                            onClick={() => setSpeaker({ ...speaker, [id]: m.accountId })}
+                            onClick={() => {
+                              askIn('')
+                              setSpeaker({ ...speaker, [id]: m.accountId })
+                            }}
                           >
                             <Avatar id={m.accountId} small />
                             {service(m.accountId)} · {roles[m.role]}
@@ -972,13 +1007,32 @@ export default function Groups(props: Props) {
                               : ''}
                           </button>
                         ))}
+                        <button
+                          className="ask-as-visitor"
+                          aria-pressed={asking}
+                          disabled={busy}
+                          onClick={() => {
+                            askIn(id)
+                            field.current?.focus()
+                          }}
+                        >
+                          客户提问
+                        </button>
                       </div>
                       <div className="composer-box">
                         <textarea
                           ref={field}
                           id="chatTextarea"
                           className="composer-textarea"
-                          placeholder={from ? '以' + service(from) + '的身份回复…' : '暂无可用账号'}
+                          aria-label={asking ? '客户测试问题' : '服务号回复'}
+                          maxLength={asking ? 300 : undefined}
+                          placeholder={
+                            asking
+                              ? '输入虚构客户的问题，例如「做一个产品短片要提供什么？」'
+                              : from
+                                ? '以' + service(from) + '回复客户…'
+                                : '暂无可用账号'
+                          }
                           value={draft}
                           onChange={(e) => write({ ...drafts, [draftKey]: e.target.value })}
                           onKeyDown={(e) => {
@@ -990,11 +1044,19 @@ export default function Groups(props: Props) {
                         />
                         <div className="composer-foot">
                           <span className="composer-hint">
-                            {!canSend
-                              ? '当前账号不可用，草稿已保留，请选择其他身份。'
-                              : account(from)?.status === 'rate_limited'
-                                ? '该号限流中，发送后将排队等待恢复。'
-                                : '⌘ / Ctrl + Enter 发送　·　' + label(group)}
+                            {asking
+                              ? !group.agentEnabled
+                                ? '请先开启上方的自动回复'
+                                : group.activeAgentRunId
+                                  ? '助手正在处理…'
+                                  : liveTrial
+                                    ? 'Agent 将收到这条问题 · 限虚构内容，勿填隐私'
+                                    : '模拟模式 · 助手将回显来信'
+                              : !canSend
+                                ? '当前账号不可用，草稿已保留，请选择其他身份。'
+                                : account(from)?.status === 'rate_limited'
+                                  ? '该号限流中，发送后将排队等待恢复。'
+                                  : '己方发言不会触发助手 · 试回复请点「客户提问」'}
                           </span>
                           <button
                             id="sendMsgBtn"
@@ -1002,7 +1064,15 @@ export default function Groups(props: Props) {
                             onClick={send}
                             disabled={busy || !canSend || !draft.trim()}
                           >
-                            {running === '发送中' ? '发送中' : '发送'}
+                            {asking
+                              ? running === '提问中'
+                                ? '提问中'
+                                : liveTrial
+                                  ? '向模型提问'
+                                  : '模拟提问'
+                              : running === '发送中'
+                                ? '发送中'
+                                : '发送'}
                             <Icon name="send" size={15} />
                           </button>
                         </div>
@@ -1194,9 +1264,12 @@ export default function Groups(props: Props) {
                         ? '已开启自动回复。可在运行记录中查看每一步。'
                         : '自动回复已关，仅会收到来信。'}
                     </small>
-                    {(import.meta as any).env.VITE_OPT_IN === '1' && (
+                    {liveTrial && (
                       <>
-                        <small>Agent 真实模型 · 仅以下三条原样提交给模型。修改后使用模拟回复。</small>
+                        <small>
+                          开启自动回复后，普通提问会发送给 Agent，仅限虚构问题，勿填隐私。
+                          方括号开头的异常测试用模拟服务。
+                        </small>
                         <div className="examples">
                           {[
                             [
@@ -1236,10 +1309,25 @@ export default function Groups(props: Props) {
                     />
                     <button
                       className="btn primary"
-                      disabled={!writable || !simulation.trim()}
-                      onClick={() => submit('模拟来信中', base + '/simulate', { text: simulation })}
+                      disabled={
+                        !writable ||
+                        busy ||
+                        !demoPrompt ||
+                        !!(modelDemo && (demoPrompt.length > 300 || group.activeAgentRunId))
+                      }
+                      onClick={() =>
+                        submit('模拟来信中', base + '/simulate', {
+                          text: modelDemo ? '[AI] ' + demoPrompt : liveTrial ? demoPrompt : simulation,
+                        })
+                      }
                     >
-                      模拟外部来信
+                      {modelDemo
+                        ? demoPrompt.length > 300
+                          ? '请缩短至 300 字以内'
+                          : group.activeAgentRunId
+                            ? '助手正在处理…'
+                            : '发送给模型'
+                        : '模拟外部来信'}
                     </button>
                   </>
                 )}

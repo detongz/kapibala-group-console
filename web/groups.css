@@ -2496,3 +2496,26 @@ dialog::backdrop {
     overflow-x: auto;
   }
 }
+.ask-as-visitor {
+  margin-left: auto;
+  border: 1px solid #ccc7ff;
+  border-radius: 9px;
+  padding: 6px 11px;
+  font-size: 13px;
+  color: #4a3dd2;
+  background: #f5f4ff;
+  white-space: nowrap;
+}
+.ask-as-visitor[aria-pressed='true'] {
+  background: #5143d8;
+  color: white;
+  border-color: #5143d8;
+}
+.composer-inner:has(.ask-as-visitor[aria-pressed='true']) {
+  border-color: #7d70fc;
+}
+.composer-foot .composer-hint {
+  white-space: normal;
+  font-size: 12px;
+  line-height: 1.35;
+}
