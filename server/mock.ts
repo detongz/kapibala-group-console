@@ -81,11 +81,16 @@ function agentTurn(body: Fields) {
   function use(name: string, input: Fields) {
     return { stop_reason: 'tool_use', content: [{ type: 'tool_use', name, id: 'toolu_' + randomUUID(), input }] }
   }
+  if (trigger.includes('[bad-json]')) {
+    if (messages.length === 1) return {bad:true}
+    if (!calls.length) return use('unavailable_tool',{})
+    return {stop_reason:'end_turn',content:[{type:'text',text:'协议恢复完成'}]}
+  }
   if (!calls.some(c => c.name === 'get_recent_messages')) {
     return use('get_recent_messages', { limit: 10 })
   }
   const sent = calls.filter(c => c.name === 'send_message').length
-  if (sent === 0 || (sent === 1 && trigger.includes('[timeout]'))) {
+  if (sent === 0 || (sent === 1 && (trigger.includes('[timeout]')||trigger.includes('[late-504]')))) {
     return use('send_message', { text: '收到：' + trigger, idempotency_key: 'mock-' + runId })
   }
   return { stop_reason: 'end_turn', content: [{ type: 'text', text: '本轮处理结束。' }] }
@@ -162,8 +167,13 @@ export async function startMock(port: number, file: string): Promise<() => void>
     }
     const body = post ? await readBody(req) : {}
     if (closed) return
-    if (post && url.pathname === '/agent/turn') return reply(res, agentTurn(body))
+    if (post && url.pathname === '/agent/turn') {
+      const turn = agentTurn(body)
+      if ('bad' in turn && turn.bad) { res.writeHead(200);res.end('{bad');return }
+      return reply(res,turn)
+    }
     if (post && url.pathname === '/agent/audit') {
+      if(field(body,'text').includes('[audit-block]')) return reply(res,{},500)
       const fail = field(body, 'text').includes('[audit-fail]')
       return reply(res, fail ? { verdict: 'fail', reason: '命中模拟审核拦截词' } : { verdict: 'pass', reason: '审核通过' })
     }
@@ -192,10 +202,10 @@ export async function startMock(port: number, file: string): Promise<() => void>
     const groupId = group.id
     function emit(type: string, fields: Fields, duplicate = false) {
       const data = { eventId: state.events.length + 1, type, groupId, ...fields }
-      state.events.push({ data, due: Date.now() + 40, duplicate })
+      state.events.push({ data, due: Date.now() + ((body.text as string | undefined)?.includes?.('[pending]') ? 650 : 40), duplicate })
     }
     if (get && path.length === 5 && action === 'messages' && sub === 'by-client-id' && clientId) {
-      const receipt = state.events.findLast(({ data }) =>
+      const receipt = state.events.find(({ data }) => Number(data.visibleAt??0)<=Date.now() &&
         data.groupId === groupId && data.type === 'message_sent' && data.clientMsgId === clientId)?.data
       if (!receipt) throw new HttpError(404, 'MESSAGE_NOT_FOUND')
       return reply(res, { msgId: receipt.msgId, sentAt: receipt.sentAt })
@@ -242,7 +252,7 @@ export async function startMock(port: number, file: string): Promise<() => void>
       const text = field(body, 'text')
       const duplicate = text.includes('[duplicate]')
       const msgId = 'msg-' + randomUUID()
-      const sentAt = Date.now()
+      const sentAt = new Date().toISOString()
       let senderPlatformUserId = 'external-' + groupId
       if (action === 'send') {
         senderPlatformUserId = online(field(body, 'accountId'))
@@ -252,12 +262,21 @@ export async function startMock(port: number, file: string): Promise<() => void>
           group.limited.push(text)
           save()
           res.setHeader('Retry-After', '1')
-          return reply(res, { code: 'RATE_LIMITED', retryAfterMs: 1000 }, 429)
+          return reply(res, { code: 'RATE_LIMITED', retryAfterMs: 1000, retryAfterSeconds:1 }, 429)
         }
         emit('message_sent', { clientMsgId, msgId, sentAt }, duplicate)
       }
       emit('message', { msgId, senderPlatformUserId, text, sentAt }, duplicate)
       save()
+      if(action==='send'&&text.includes('[late-504]')){
+        for(const entry of state.events.slice(-2)){
+          entry.due=Date.now()+1500
+          entry.data.visibleAt=entry.due
+          entry.data.sentAt=new Date(entry.due).toISOString()
+        }
+        save()
+        return reply(res,{code:'NETWORK_TIMEOUT'},504)
+      }
       const accepted = () => reply(res, { accepted: true }, 202)
       if (action === 'send' && text.includes('[timeout]')) {
         const delay = setTimeout(accepted, 60_000).unref()

@@ -1,4 +1,7 @@
 import {createServer} from 'node:http'
+import {attachSocket} from './events.ts'
+import {route} from './groups.ts'
+import {startRuntime} from './runtime.ts'
 import {randomUUID} from 'node:crypto'
 import {createServer as createVite} from 'vite'
 import {verifySchema,schemaVersion,read,fail,pool} from './store.ts'
@@ -7,11 +10,10 @@ import {accountAction} from './accounts.ts'
 
 const port=Number(process.env.PORT??15555)
 await verifySchema()
-const closeMock=(!process.env.GATEWAY_URL || !process.env.AGENT_URL) ? await (await import("./mock.ts")).startMock(15556,".local/mock.json") : undefined
-process.env.GATEWAY_URL??='http://127.0.0.1:15556'
-process.env.AGENT_URL??='http://127.0.0.1:15556'
+const stopRuntime=await startRuntime()
 const server=createServer()
-const vite=await createVite({server:{middlewareMode:true,hmr:{server},cors:false,fs:{deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/server/**']}}})
+const vite=await createVite({server:{middlewareMode:true,hmr:{server},cors:false,fs:{deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/server/**','**/.local/**']}}})
+const closeSocket=attachSocket(server)
 server.on('request',async(req,res)=>{
   const u=new URL(req.url??'/','http://localhost')
   const path=u.pathname,method=req.method??'GET'
@@ -35,6 +37,8 @@ server.on('request',async(req,res)=>{
     if(path==='/api/accounts'&&method==='GET')return send(await read(s=>Object.values<any>(s.accounts).map(({id,status,platformUserId,rateLimitedUntil})=>({id,status,platformUserId,rateLimitedUntil}))))
     const match=path.match(/^\/api\/accounts\/([^/]+)\/(connect|transition)$/)
     if(match&&method==='POST')return send(await accountAction(match[1],match[2],b))
+    const result=await route(method,u,b)
+    if(result)return send(result.body,result.status)
     fail(404,'NOT_FOUND')
   }catch(e:any){
     if(!e.status)console.error(e)
@@ -44,7 +48,7 @@ server.on('request',async(req,res)=>{
 server.listen(port,'127.0.0.1',()=>console.log('http://127.0.0.1:'+port))
 async function shutdown(){
   server.close()
-  closeMock?.()
+  closeSocket();stopRuntime()
   await vite.close()
   await pool.end()
   process.exit(0)

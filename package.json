@@ -10,7 +10,8 @@
     "check": "tsc --noEmit",
     "build": "npm run check && vite build",
     "test": "node --test server/*.test.ts",
-    "migrate": "node --env-file-if-exists=.env server/store.ts"
+    "migrate": "node --env-file-if-exists=.env server/store.ts",
+    "integration": "node --env-file-if-exists=.env --test server/integration.ts"
   },
   "dependencies": {
     "@types/ws": "^8.18.2",

@@ -1,7 +1,7 @@
 import { Pool } from 'pg'
 import { isDeepStrictEqual } from 'node:util'
 
-export const pool = new Pool({connectionString:process.env.DATABASE_URL, max:12, connectionTimeoutMillis:5000})
+export const pool = new Pool({connectionString:process.env.DATABASE_URL, options:process.env.PGOPTIONS, max:12, connectionTimeoutMillis:5000})
 pool.on('error',e=>console.error('PostgreSQL connection lost',e.message))
 export const schemaVersion=1
 export function fail(status:number,code:string,extra:object={}):never {

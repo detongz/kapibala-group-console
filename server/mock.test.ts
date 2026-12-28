@@ -79,7 +79,7 @@ test('local gateway, durable replay, fault injection and agent turns', { timeout
   const first = await json(receipt)
   await json(group + '/send', { ...send, text: '[duplicate]' }, 202)
   const second = await json(receipt)
-  assert.notEqual(second.msgId, first.msgId)
+  assert.equal(second.msgId, first.msgId, 'first message wins the by-client-id lookup')
   const events = await live(7)
   assert.deepEqual(events.map(e => e.eventId), [1, 2, 3, 4, 4, 5, 5])
   assert.equal(events[0].platformUserId, b.platformUserId)
@@ -88,7 +88,8 @@ test('local gateway, durable replay, fault injection and agent turns', { timeout
 
   const stalled = request(group + '/send', { ...send, text: '[timeout]' })
   const landed = await subscribe(5)(2)
-  assert.equal((await json(receipt)).msgId, landed[0].msgId)
+  assert.notEqual(landed[0].msgId, first.msgId)
+  assert.equal((await json(receipt)).msgId, first.msgId)
   stalled.end()
   await json(group + '/kick', { byAccountId: 'b', targetPlatformUserId: a.platformUserId })
   await json(group + '/leave', { accountId: 'b' })
