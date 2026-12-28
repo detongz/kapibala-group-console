@@ -65,6 +65,13 @@ interface AgentRunDetail extends AgentRunSummary {
   steps?: AgentRunStep[];
 }
 
+interface JobErrorItem {
+  step?: string | null;
+  code?: string | null;
+  message?: string | null;
+  accountId?: string | null;
+}
+
 interface JobState {
   jobId: string;
   label: string;
@@ -74,7 +81,9 @@ interface JobState {
   message?: string | null;
   error?: string | null;
   errorCode?: string | null;
+  errors: JobErrorItem[];
   groupId?: string | null;
+  selectNewGroup?: boolean;
 }
 
 interface GroupsProps {
@@ -318,7 +327,7 @@ function runStatusMeta(run: Pick<AgentRunSummary, "status" | "endReason" | "audi
   if (s === "running" || s === "queued" || s === "pending" || s === "in_progress") {
     return { label: "运行中", tone: "warn" };
   }
-  if (s === "succeeded" || s === "completed" || s === "done") {
+  if (s === "finished" || s === "succeeded" || s === "completed" || s === "done") {
     return { label: "已完成", tone: "primary" };
   }
   if (s === "failed" || s === "error") {
@@ -342,6 +351,7 @@ function deliveryStatusLabel(status: string | null | undefined): string {
 function isTerminalJobStatus(status: string): boolean {
   const s = status.trim().toLowerCase();
   return (
+    s === "finished" ||
     s === "succeeded" ||
     s === "completed" ||
     s === "done" ||
@@ -354,7 +364,61 @@ function isTerminalJobStatus(status: string): boolean {
 
 function isJobSuccessStatus(status: string): boolean {
   const s = status.trim().toLowerCase();
-  return s === "succeeded" || s === "completed" || s === "done";
+  return s === "finished" || s === "succeeded" || s === "completed" || s === "done";
+}
+
+function normalizeJobErrors(raw: unknown): JobErrorItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => item != null)
+    .map((item) => {
+      if (typeof item === "object") {
+        const obj = item as Record<string, unknown>;
+        return {
+          step: obj.step != null && String(obj.step).length > 0 ? String(obj.step) : null,
+          code:
+            obj.code != null && String(obj.code).length > 0
+              ? String(obj.code)
+              : obj.errorCode != null && String(obj.errorCode).length > 0
+                ? String(obj.errorCode)
+                : null,
+          message:
+            obj.message != null && String(obj.message).length > 0
+              ? String(obj.message)
+              : obj.error != null && String(obj.error).length > 0
+                ? String(obj.error)
+                : null,
+          accountId:
+            obj.accountId != null && String(obj.accountId).length > 0
+              ? String(obj.accountId)
+              : null,
+        };
+      }
+      return { message: String(item) };
+    });
+}
+
+function extractGroupIdFromPayload(raw: Record<string, unknown>): string | null {
+  const pickId = (val: unknown): string | null =>
+    val != null && String(val).trim().length > 0 ? String(val).trim() : null;
+
+  const direct = pickId(raw.groupId) ?? pickId(raw.targetId);
+  if (direct) return direct;
+
+  const nestedKeys = ["result", "group", "data", "output"];
+  for (const key of nestedKeys) {
+    const sub = raw[key];
+    if (sub && typeof sub === "object") {
+      const obj = sub as Record<string, unknown>;
+      const found = pickId(obj.groupId) ?? pickId(obj.id);
+      if (found) return found;
+      if (obj.group && typeof obj.group === "object") {
+        const deep = pickId((obj.group as Record<string, unknown>).id);
+        if (deep) return deep;
+      }
+    }
+  }
+  return null;
 }
 
 function formatPayload(value: unknown): string {
@@ -445,6 +509,12 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
   const runsReqSeqRef = useRef<number>(0);
   const detailReqSeqRef = useRef<number>(0);
   const jobTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const groupsRef = useRef<GroupItem[]>([]);
+  const preCreateGroupIdsRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    groupsRef.current = groups;
+  }, [groups]);
 
   useEffect(() => {
     selectedGroupIdRef.current = selectedGroupId;
@@ -458,6 +528,13 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
     () => groups.find((g) => g.id === selectedGroupId) ?? null,
     [groups, selectedGroupId]
   );
+
+  const isLeftGroup = useMemo(
+    () => (selectedGroup ? selectedGroup.status.trim().toLowerCase() === "left" : false),
+    [selectedGroup]
+  );
+
+  const canWriteGroup = !viewer && !isLeftGroup;
 
   const filteredGroups = useMemo(() => {
     const q = groupFilter.trim().toLowerCase();
@@ -495,7 +572,7 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
 
   // 加载群组列表
   const fetchGroups = useCallback(
-    async (preferGroupId?: string | null) => {
+    async (preferGroupId?: string | null, existingGroupIdsBeforeCreate?: Set<string> | null) => {
       const seq = ++groupsReqSeqRef.current;
       setGroupsLoading(true);
       try {
@@ -506,6 +583,12 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
         setSelectedGroupId((prev) => {
           if (preferGroupId && list.some((g) => g.id === preferGroupId)) {
             return preferGroupId;
+          }
+          if (existingGroupIdsBeforeCreate) {
+            const newlyCreated = list.find((g) => !existingGroupIdsBeforeCreate.has(g.id));
+            if (newlyCreated) {
+              return newlyCreated.id;
+            }
           }
           if (prev && list.some((g) => g.id === prev)) {
             return prev;
@@ -633,36 +716,59 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
         if (seq !== detailReqSeqRef.current) return;
         if (res && typeof res === "object") {
           const r = res as Record<string, unknown>;
-          const steps: AgentRunStep[] = Array.isArray(r.steps)
+          const runObj =
+            r.run && typeof r.run === "object" ? (r.run as Record<string, unknown>) : r;
+          const rawSteps = Array.isArray(r.steps)
             ? r.steps
-                .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
-                .map((s) => ({
-                  kind: s.kind != null ? String(s.kind) : null,
-                  toolUseId: s.toolUseId != null ? String(s.toolUseId) : null,
-                  name: s.name != null ? String(s.name) : null,
-                  input: s.input,
-                  resultSummary: s.resultSummary != null ? String(s.resultSummary) : null,
-                  isError: Boolean(s.isError),
-                  errorCode: s.errorCode != null ? String(s.errorCode) : null,
-                  auditVerdict: s.auditVerdict != null ? String(s.auditVerdict) : null,
-                  rawResponse: s.rawResponse,
-                }))
-            : [];
+            : Array.isArray(runObj.steps)
+              ? runObj.steps
+              : [];
+          const steps: AgentRunStep[] = rawSteps
+            .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+            .map((s) => ({
+              kind: s.kind != null && String(s.kind).length > 0 ? String(s.kind) : null,
+              toolUseId:
+                s.toolUseId != null && String(s.toolUseId).length > 0 ? String(s.toolUseId) : null,
+              name: s.name != null && String(s.name).length > 0 ? String(s.name) : null,
+              input: s.input,
+              resultSummary:
+                s.resultSummary == null
+                  ? null
+                  : typeof s.resultSummary === "string"
+                    ? s.resultSummary
+                    : formatPayload(s.resultSummary),
+              isError: Boolean(s.isError),
+              errorCode:
+                s.errorCode != null && String(s.errorCode).length > 0 ? String(s.errorCode) : null,
+              auditVerdict:
+                s.auditVerdict != null && String(s.auditVerdict).length > 0
+                  ? String(s.auditVerdict)
+                  : null,
+              rawResponse: s.rawResponse,
+            }));
           setDetailRun({
-            id: String(r.id ?? runId),
-            status: String(r.status ?? "unknown"),
-            endReason: r.endReason != null ? String(r.endReason) : null,
-            summary: r.summary != null ? String(r.summary) : null,
+            id: String(runObj.id ?? runId),
+            status: String(runObj.status ?? "unknown"),
+            endReason: runObj.endReason != null ? String(runObj.endReason) : null,
+            summary: runObj.summary != null ? String(runObj.summary) : null,
             createdAt:
-              typeof r.createdAt === "string" || typeof r.createdAt === "number" ? r.createdAt : null,
+              typeof runObj.createdAt === "string" || typeof runObj.createdAt === "number"
+                ? runObj.createdAt
+                : null,
             updatedAt:
-              typeof r.updatedAt === "string" || typeof r.updatedAt === "number" ? r.updatedAt : null,
+              typeof runObj.updatedAt === "string" || typeof runObj.updatedAt === "number"
+                ? runObj.updatedAt
+                : null,
             startedAt:
-              typeof r.startedAt === "string" || typeof r.startedAt === "number" ? r.startedAt : null,
+              typeof runObj.startedAt === "string" || typeof runObj.startedAt === "number"
+                ? runObj.startedAt
+                : null,
             finishedAt:
-              typeof r.finishedAt === "string" || typeof r.finishedAt === "number" ? r.finishedAt : null,
-            auditVerdict: r.auditVerdict != null ? String(r.auditVerdict) : null,
-            blocked: Boolean(r.blocked),
+              typeof runObj.finishedAt === "string" || typeof runObj.finishedAt === "number"
+                ? runObj.finishedAt
+                : null,
+            auditVerdict: runObj.auditVerdict != null ? String(runObj.auditVerdict) : null,
+            blocked: Boolean(runObj.blocked) || steps.some((st) => isBlockedStep(st)),
             steps,
           });
         } else {
@@ -689,7 +795,7 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
   }, []);
 
   const pollJob = useCallback(
-    async (jobId: string, label: string) => {
+    async (jobId: string, label: string, selectNewGroup = false) => {
       stopJobPolling();
       try {
         const res = await api(`/api/jobs/${encodeURIComponent(jobId)}`, "GET");
@@ -697,15 +803,11 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
         const status = String(r.status ?? "running");
         const resultObj =
           r.result && typeof r.result === "object" ? (r.result as Record<string, unknown>) : null;
-        const groupId =
-          r.groupId != null
-            ? String(r.groupId)
-            : resultObj && resultObj.groupId != null
-              ? String(resultObj.groupId)
-              : resultObj && resultObj.id != null
-                ? String(resultObj.id)
-                : null;
+        const groupId = extractGroupIdFromPayload(r);
         const rawError = r.error ?? r.errorMessage ?? r.failReason ?? r.reason;
+        const errors = normalizeJobErrors(
+          Array.isArray(r.errors) ? r.errors : resultObj?.errors
+        );
         const nextJob: JobState = {
           jobId,
           label,
@@ -725,19 +827,29 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
               : r.failCode != null
                 ? String(r.failCode)
                 : null,
+          errors,
           groupId,
+          selectNewGroup,
         };
         setActiveJob(nextJob);
 
         if (isTerminalJobStatus(status)) {
+          const snapshotBeforeCreate = selectNewGroup ? preCreateGroupIdsRef.current : null;
+          if (selectNewGroup) {
+            preCreateGroupIdsRef.current = null;
+          }
           if (isJobSuccessStatus(status)) {
-            setInfoBanner(`${label}已完成（任务 ${jobId}）`);
-            void fetchGroups(groupId);
+            if (errors.length === 0) {
+              setInfoBanner(`${label}已完成（任务 ${jobId}）`);
+            }
+            void fetchGroups(groupId, snapshotBeforeCreate);
+          } else if (groupId || snapshotBeforeCreate) {
+            void fetchGroups(groupId, snapshotBeforeCreate);
           }
           return;
         }
         jobTimerRef.current = setTimeout(() => {
-          void pollJob(jobId, label);
+          void pollJob(jobId, label, selectNewGroup);
         }, JOB_POLL_INTERVAL_MS);
       } catch (err) {
         setActiveJob((prev) => ({
@@ -749,7 +861,9 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
           message: null,
           error: formatErrorText(err),
           errorCode: extractErrorInfo(err).code ?? null,
+          errors: prev?.errors ?? [],
           groupId: prev?.groupId ?? null,
+          selectNewGroup,
         }));
       }
     },
@@ -892,15 +1006,16 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
     setCreatingGroup(true);
     setErrorBanner(null);
     setInfoBanner(null);
+    const beforeIds = new Set(groupsRef.current.map((g) => g.id));
+    preCreateGroupIdsRef.current = beforeIds;
     try {
       const res = await api("/api/groups", "POST", {
         creatorAccountId: createCreatorId,
         memberAccountIds: createMemberIds,
       });
-      const jobId =
-        res && typeof res === "object" && (res.jobId != null || res.id != null)
-          ? String(res.jobId ?? res.id)
-          : null;
+      const resObj = res && typeof res === "object" ? (res as Record<string, unknown>) : {};
+      const jobId = resObj.jobId != null ? String(resObj.jobId) : null;
+      const directGroupId = extractGroupIdFromPayload(resObj);
       setCreateOpen(false);
       if (jobId) {
         setActiveJob({
@@ -912,14 +1027,18 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
           message: null,
           error: null,
           errorCode: null,
-          groupId: null,
+          errors: [],
+          groupId: directGroupId,
+          selectNewGroup: true,
         });
-        void pollJob(jobId, "创建群组");
+        void pollJob(jobId, "创建群组", true);
       } else {
+        preCreateGroupIdsRef.current = null;
         setInfoBanner("建群请求已提交");
-        void fetchGroups();
+        void fetchGroups(directGroupId, beforeIds);
       }
     } catch (err) {
+      preCreateGroupIdsRef.current = null;
       setErrorBanner(`创建群组失败：${formatErrorText(err)}`);
     } finally {
       setCreatingGroup(false);
@@ -928,7 +1047,7 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
 
   // PATCH 两个开关
   const handleToggleSwitch = async (field: "agentEnabled" | "autoKickEnabled") => {
-    if (viewer || !selectedGroup || patchingField) return;
+    if (!canWriteGroup || !selectedGroup || patchingField) return;
     const targetId = selectedGroup.id;
     const nextValue = !selectedGroup[field];
     setPatchingField(field);
@@ -976,7 +1095,7 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
 
   // 全员退群 POST /api/groups/:id/leave-all
   const handleConfirmLeaveAll = async () => {
-    if (viewer || !selectedGroup || leavingAll) return;
+    if (!canWriteGroup || !selectedGroup || leavingAll) return;
     const targetId = selectedGroup.id;
     setLeavingAll(true);
     setErrorBanner(null);
@@ -996,9 +1115,11 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
           message: null,
           error: null,
           errorCode: null,
+          errors: [],
           groupId: targetId,
+          selectNewGroup: false,
         });
-        void pollJob(jobId, `全员退群 (${targetId})`);
+        void pollJob(jobId, `全员退群 (${targetId})`, false);
       } else {
         setInfoBanner(`群组 ${targetId} 已执行全员退群`);
         void fetchGroups(targetId);
@@ -1012,7 +1133,7 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
 
   // 发送消息 / 模拟外部用户来信
   const handleSendMessage = async () => {
-    if (viewer || !selectedGroup || sendingMsg) return;
+    if (!canWriteGroup || !selectedGroup || sendingMsg) return;
     const text = composerText.trim();
     if (!text) return;
     if (composerMode === "send" && !sendAccountId) {
@@ -1070,7 +1191,9 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
               aria-live="polite"
               className={`grp-banner ${
                 isJobSuccessStatus(activeJob.status)
-                  ? "grp-banner--success"
+                  ? activeJob.errors.length > 0
+                    ? "grp-banner--info"
+                    : "grp-banner--success"
                   : isTerminalJobStatus(activeJob.status)
                     ? "grp-banner--error"
                     : "grp-banner--info"
@@ -1082,7 +1205,9 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
                 <span
                   className={`grp-badge ${
                     isJobSuccessStatus(activeJob.status)
-                      ? "grp-badge--primary"
+                      ? activeJob.errors.length > 0
+                        ? "grp-badge--warn"
+                        : "grp-badge--primary"
                       : isTerminalJobStatus(activeJob.status)
                         ? "grp-badge--danger"
                         : "grp-badge--warn"
@@ -1099,13 +1224,34 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
                     {activeJob.error}
                   </span>
                 )}
+                {activeJob.errors.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, width: "100%" }}>
+                    {activeJob.errors.map((errItem, idx) => (
+                      <span
+                        key={`${errItem.step ?? "err"}-${errItem.code ?? idx}-${idx}`}
+                        className="grp-badge grp-badge--danger"
+                      >
+                        {errItem.step ? `step: ${errItem.step}` : `错误 #${idx + 1}`}
+                        {errItem.code ? ` | code: ${errItem.code}` : ""}
+                        {errItem.accountId ? ` | account: ${errItem.accountId}` : ""}
+                        {errItem.message ? ` · ${errItem.message}` : ""}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="grp-banner-actions">
                 {!isTerminalJobStatus(activeJob.status) && (
                   <button
                     type="button"
                     className="grp-btn grp-btn--sm"
-                    onClick={() => void pollJob(activeJob.jobId, activeJob.label)}
+                    onClick={() =>
+                      void pollJob(
+                        activeJob.jobId,
+                        activeJob.label,
+                        Boolean(activeJob.selectNewGroup)
+                      )
+                    }
                   >
                     立即刷新
                   </button>
@@ -1306,9 +1452,9 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
                     </div>
                   </div>
 
-                  {/* 管理员控制项 vs viewer 只读徽章 */}
+                  {/* 管理员控制项 vs viewer / left 只读徽章 */}
                   <div className="grp-controls">
-                    {viewer ? (
+                    {!canWriteGroup ? (
                       <>
                         <span
                           className={`grp-badge ${
@@ -1496,10 +1642,12 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
                     )}
                   </div>
 
-                  {/* 消息操作栏：仅管理员显示，viewer 完全隐藏 */}
-                  {viewer ? (
+                  {/* 消息操作栏：仅管理员且非 left 群显示 */}
+                  {!canWriteGroup ? (
                     <div className="grp-readonly-bar">
-                      当前为只读权限，仅可查看消息与运行审计记录
+                      {viewer
+                        ? "当前为只读权限，仅可查看消息与运行审计记录"
+                        : "该群组已退出（left），已隐藏所有写操作，仅可查看历史消息与运行记录"}
                     </div>
                   ) : (
                     <div className="grp-composer">
@@ -1778,7 +1926,7 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
       )}
 
       {/* 弹窗 2：全员退群二次确认 */}
-      {!viewer && confirmLeaveOpen && selectedGroup && (
+      {canWriteGroup && confirmLeaveOpen && selectedGroup && (
         <div
           className="grp-overlay"
           role="dialog"
@@ -1951,7 +2099,7 @@ export default function Groups({ accounts, viewer, version, api }: GroupsProps) 
                                     </span>
                                   )}
                                   {step.name && (
-                                    <span className="grp-id-text">{step.name}</span>
+                                    <span className="grp-id-text">name: {step.name}</span>
                                   )}
                                   {step.toolUseId && (
                                     <span className="grp-acc-id">
