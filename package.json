@@ -2,17 +2,23 @@
   "name": "local-console",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "node --env-file-if-exists=.env server/dev.ts",
     "check": "tsc --noEmit",
     "build": "npm run check && vite build",
-    "test": "node --test server/*.test.ts"
+    "test": "node --test server/*.test.ts",
+    "migrate": "node --env-file-if-exists=.env server/store.ts"
   },
   "dependencies": {
+    "@types/ws": "^8.18.2",
+    "eventsource-parser": "^4.1.4",
     "pg": "8.23.1",
     "react": "18.3.1",
-    "react-dom": "18.3.1"
+    "react-dom": "18.3.1",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
