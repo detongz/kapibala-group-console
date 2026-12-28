@@ -31,6 +31,7 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
     PORT: String(port),
     MOCK_PORT: String(port + 1),
     MOCK_FILE: join(dir, 'mock.json'),
+    MEDIA_DIR: join(dir, 'media'),
     AGENT_URL: '',
     GATEWAY_URL: '',
   }
@@ -276,6 +277,7 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         await signin('viewer')
         assert.equal(await q('tbody button').count(), 0)
         await click('群组')
+        await q('.conv-item').first().click()
         await click('运行记录')
         await q('.grp-run-item').first().waitFor()
         assert.equal(await q('textarea:visible').count(), 0)
@@ -285,7 +287,6 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         const s = await q('.grp-steps-list').innerText()
         assert(s.includes('BAD_JSON') && s.includes('UNKNOWN_TOOL') && s.includes('{bad'))
         console.log('browser: viewer, blocked, rawResponse, error codes verified')
-        if (process.env.QAPATH) await p.screenshot({ path: process.env.QAPATH + '/异常原文实测.png' })
         await p.reload()
         await click('群组')
         await q('.grp-msg-row').first().waitFor()
@@ -324,10 +325,8 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         await click('预检序列')
         await p.getByText('启动前预检', { exact: true }).waitFor()
         const body = await q('body').innerText()
-        console.log('browser: preflight', body.slice(-230))
         assert(body.includes('缺少变量') && body.includes('room'))
         assert(await p.getByRole('button', { name: '确认启动' }).isDisabled())
-        if (process.env.QAPATH) await p.screenshot({ path: process.env.QAPATH + '/预检实测.png' })
         await click('返回修改')
         await click('关闭侧栏')
         const input = q('#chatTextarea')

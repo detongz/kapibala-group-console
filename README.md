@@ -27,7 +27,9 @@ npm run dev
 4. 在当前群点「定时发送」创建序列。可在步骤文本中写 `{name}`。输入默认变量或分步值，预检后再确认启动。定时发送独立于自动回复。
 5. 退出后用 viewer 登录，查看同一批群组和记录。新安装的数据库没有预置聊天或模板。
 
-## 验证
+## 构建与验证
+
+`npm run build` 会检查前后端 TypeScript，再将前端构建到 `dist/`。后端由 Node 24 直接运行 TypeScript 源码。演示需启动数据库、后端和网关，单独托管静态文件无法提供 API 或 WebSocket。
 
 ```sh
 npm run build
@@ -37,13 +39,40 @@ npx playwright-core install chromium
 npm run e2e
 ```
 
-如有兼容的 Chromium，可跳过浏览器安装，用 `CHROMIUM_PATH=/path/to/chromium npm run e2e`。端到端命令包含集成测试。使用可创建临时 schema 的专用测试库账号，测试会另起本地进程和模拟网关，并清理临时 schema。请勿连接真实业务数据库。
+### C3 Playwright 端到端场景
+
+在连接专用测试库的终端中运行上面的 Chromium 安装命令和 `npm run e2e`。已有兼容浏览器时可跳过安装，使用 `CHROMIUM_PATH=/path/to/chromium npm run e2e`。测试进程读取当前 shell 的数据库环境变量，需有创建临时 schema 的权限。请勿连接真实业务库。
+
+`npm run e2e` 自动设置 `RUN_E2E=1`，执行 `server/integration.ts` 的集成场景并启动无头 Chromium。脚本创建模拟群和运行记录，用 viewer 登录、打开群、选择运行记录，检查步骤详情中的错误码和原始响应。后续场景覆盖断网补发、管理员序列预检和发送。脚本使用本机模拟网关与 Agent，无需在线模型密钥，结束后清理临时 schema 和模拟文件。
 
 ## 范围
 
-业务状态和事件保存在 PostgreSQL，模拟网关使用 .local/mock.json。要切换至符合约定的外部服务，可配置 GATEWAY_URL 与 AGENT_URL。TURN_TIMEOUT_MS 默认 12000，限 10000 至 15000。模拟服务按规则选择工具，不具备真实大模型问答能力。未实现媒体下载清理。独立模型适配服务按下节单独启动。
+业务状态和事件保存在 PostgreSQL，模拟网关使用 .local/mock.json。要切换至符合约定的外部服务，可配置 GATEWAY_URL 与 AGENT_URL。TURN_TIMEOUT_MS 默认 12000，限 10000 至 15000。模拟服务按规则选择工具，不具备真实大模型问答能力。独立模型适配服务可按下文单独启动。
 
 单行 JSONB 状态快照与数据库事务锁适合小规模演示。未做生产吞吐压测。进程突然中断时，最后一个未持久化的计时间隔可能漏计。成员移除结果不明时会查询成员，网关持续不可用时不能保证最终判定。
+
+| 模块 | 实现与边界 |
+| --- | --- |
+| 启动与会话 | 启动校验 schema 版本，迁移同时预置 10 个账号。访问令牌有效期 15 分钟，刷新凭据通过 HttpOnly cookie 轮换，重放会吊销会话。浏览器合并并发续期请求。 |
+| 账号与群 | 状态变更按预期状态串行校验，终态与队列取消、成员移除同事务提交。建群等待入群确认后提升管理员，退群先处理非群主。网关建群接口没有幂等键，若建群成功后、本地保存前发生崩溃，需在网关核对可能的孤立群。 |
+| 收发与推送 | 按账号顺序投递，限流期间排队。网关断线后从头重放 SSE，按事件编号去重以兼容乱序。消息按群和消息编号合并，时间相同用消息标识区分。WebSocket 使用已提交事件的序号补发。事件和回放成本会随历史增长。 |
+| 主备与定时序列 | PostgreSQL 会话锁选出单个调度进程。序列启动前预检全量占位符，分步覆盖沿用到后续步骤。以回执确认或跳过时刻计算下一步，接管时只为逾期的当前待发步骤重新等待该步延迟。 |
+| 自动回复 | 同群运行串行，期间新来信合并到下一轮。每轮最多 12 次模型决策，累计运行 60 秒或连续 3 次协议错误时停止。审核没有明确结论最多尝试 3 次，然后转人工处理。 |
+
+## C1 媒体下载与清理
+
+在群内选择「演示 → 媒体消息 → 模拟外部来信」，示例附件下载完成后，消息旁会显示「附件已保存」。
+
+网关的 `message` 事件带有 `mediaUrl` 时，工作台先提交消息，再由主进程在后台下载。只接受与 `GATEWAY_URL` 同源的 HTTP(S) 路径 `/media/:id`，不跟随重定向。每次下载限时 15 秒，文件上限 32 MiB，最多同时下载 3 个文件。失败后后台重试，累计最多 3 次。下载失败不会阻塞收信、消息入库或 Agent 运行。
+
+| 工作台环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MEDIA_DIR` | 项目根目录下的 `media/` | 可使用绝对路径或相对项目根目录的路径。多个主备进程应挂载同一路径并共享文件。 |
+| `MEDIA_RETENTION_DAYS` | `30` | 正数，按本地文件最后修改时间计算保留天数。 |
+
+文件名使用数据库专属编号和随机 UUID，不使用网址中的文件名。下载完成后，`GET /api/groups/{id}/messages` 的 `items[].localFilePath` 返回服务器本地绝对路径，未下载、失败或清理后为 `null`。本地路径不用于浏览器直接访问，媒体内容不随工具历史传给模型。
+
+主进程启动时和之后每小时调用 `server/media.ts` 导出的 `cleanupMedia()`，关闭时取消定时器和下载。清理只处理当前数据库生成的过期常规文件。在同一数据库事务里检查 `status === 'running'` 的 Agent 任务，跳过这些群的全部媒体及共享同一路径的引用，覆盖触发消息、历史消息和后续可能读取的上下文。其他过期文件先清空所有消息引用并标记已过期，提交成功后再删除文件，避免留下悬空路径或重新下载。删除失败或进程中断遗留的文件会在后续清理时重试。
 
 ## 现场演示断点恢复
 
@@ -54,12 +83,23 @@ npm run e2e
 
 运行状态保存在 console_state.body。steps 记录每轮，pending 保存当前未完成的动作，sends 把本轮任务内的发送键关联到 clientMsgId。发件箱先提交再联网。结果不明时先查询，确认未发才允许按原编号补发一次。移除成员没有网关幂等键，先记录意图，恢复后只核实成员。若记录意图后请求尚未发出就退出，可能需要人工处理。成员查询持续不可用时受运行总时限约束。审核发起前先占用一次尝试额度，中断可能消耗一次额度。模型推理和只读查询可能重复，跨任务使用相同发送键不会自动合并。
 
-## 独立模型服务
+## C2 独立模型服务
 
 后端的 server/agent.ts 在每轮保存调用与结果，检查参数、权限和审核，再由后端执行工具。server/llm.ts 是单独的模型服务，接收 /agent/turn 和 /agent/audit。选择工具使用模型原生的 function calling，服务端将同一 runId 的历史调用和对应结果按编号配对后送回模型。模型只提出动作。审核端点使用本地规则，拦截疑似凭据及自动移除成员等请求，演示移除请使用默认模拟服务。
 
-仅在单独的模型服务进程中配置密钥。使用 Gemini 时将 GEMINI_API_KEY 与 LLM_MODEL 设置为可用凭据和支持工具调用的模型名称，启动 `npm run agent:llm`，默认监听 127.0.0.1:15558。默认接口见 [Gemini 官方兼容接口说明](https://ai.google.dev/gemini-api/docs/openai)。其他兼容服务使用 LLM_BASE_URL（以 /v1 等接口根路径结尾）、LLM_API_KEY 和 LLM_MODEL。不要把密钥放进前端变量或提交到仓库。
+仅在独立模型服务的终端中设置以下环境变量，再运行 `npm run agent:llm`。默认监听 `127.0.0.1:15558`，可用 `LLM_PORT` 修改端口。密钥应通过进程环境注入，不要放进前端变量或提交到仓库。显式设置的 `LLM_PROVIDER` 优先。未设置时，有 `ANTHROPIC_API_KEY` 就使用 Anthropic Messages API，否则沿用 OpenAI 兼容协议。
+
+| 服务 | 环境变量 |
+| --- | --- |
+| Claude 官方 | `LLM_PROVIDER=anthropic`，设置 `ANTHROPIC_API_KEY`。默认 `ANTHROPIC_BASE_URL=https://api.anthropic.com`、`ANTHROPIC_MODEL=claude-sonnet-4-5`。 |
+| Kimi 的 Anthropic 兼容端点 | `LLM_PROVIDER=anthropic`，将 `ANTHROPIC_BASE_URL` 设为 `https://api.kimi.com/coding` 或 `https://api.moonshot.cn/anthropic`。使用对应端点的 `ANTHROPIC_API_KEY`，将 `ANTHROPIC_MODEL` 设为该端点支持工具调用的模型名。 |
+| Gemini | `LLM_PROVIDER=gemini`，设置 `GEMINI_API_KEY` 和 `LLM_MODEL`，留空 `LLM_BASE_URL` 与 `LLM_API_KEY`。默认使用 [Gemini 的 OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai)，根地址为 `https://generativelanguage.googleapis.com/v1beta/openai`。 |
+| 其他 OpenAI 兼容服务 | `LLM_PROVIDER=openai`，设置 `LLM_BASE_URL`（含服务需要的 `/v1` 等前缀）、`LLM_API_KEY` 和 `LLM_MODEL`。 |
+
+Anthropic 适配器保留根地址中的路径前缀，去除尾部斜杠，向 `/v1/messages` 发起 POST，使用 `x-api-key` 和 `anthropic-version: 2023-06-01`。系统指令放在顶层 `system`，工具使用 `input_schema`，历史中的 `tool_use` 与 `tool_result` 按调用编号配对。每轮向后端返回一次工具调用或一段结束文本。Gemini 和其他 OpenAI 兼容服务继续使用 `/chat/completions`。
 
 另一个终端按启动步骤配置数据库，执行 `AGENT_URL=http://127.0.0.1:15558 npm run dev`。无需更换网关。打开自动回复，在测试群模拟外部提问。调用外部模型可能计费，会传输触发消息和工具返回的历史，限虚构数据。移除 AGENT_URL 并重启工作台即可恢复模拟。模型服务不可用时会记录失败，不会退回模拟答案。测试使用本机 HTTP 替身验证协议，不能据此断言特定供应商可用。
 
 运行详情中的步骤结果保留当时返回给模型的内容。消息的最新状态来自发件箱，迟到的回执可能更新显示。工具调用编号用于配对一次调用和结果，发送键用于同一任务下的重试去重，消息编号用于向网关查回执。三者作用不同。
+
+如需限制发送给外部模型的会话内容，可在独立服务设置 `LLM_OPT_IN_ONLY=1`。此时每条触发消息都必须带 `[LLM] ` 前缀且正文不超过 300 字符，近期历史只保留带该前缀的外部来信。未标记的触发批次会被拒绝。此选项仅筛选会话文本，仍需避免在演示中输入敏感数据。
