@@ -66,7 +66,7 @@ async function execute(j:any){
       if(!g){
         const {groupId}=await gateway('/groups',{creatorAccountId})
         g=await tx(s=>{
-          const group=s.groups[j.groupId]={id:j.groupId,gatewayGroupId:groupId,creatorAccountId,
+          const group=s.groups[j.groupId]={id:j.groupId,gatewayGroupId:groupId,creatorAccountId,name:j.name,
             status:'active',agentEnabled:false,autoKickEnabled:false,activeAgentRunId:null,activeSequenceRunId:null,
             members:[],createdAt:new Date().toISOString()}
           addMember(s,group,creatorAccountId,'creator')
@@ -112,7 +112,11 @@ function timeline(s:any,id:string,q:URLSearchParams){
   if(before)bound=Buffer.from(before,'base64url').toString()
   const rows=Object.values<any>(s.messages).filter(m=>m.groupId===id&&(!bound||key(m)<bound))
     .sort((a,b)=>key(a)<key(b)?1:-1)
-  const items=rows.slice(0,limit).map(({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode})=>({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode}))
+  const related = new Map<string,string>()
+  for(const r of Object.values<any>(s.runs))if(r.groupId===id)for(const send of r.sends)related.set(send.clientMsgId,r.id)
+  const planned = new Set<string>()
+  for(const r of Object.values<any>(s.sequenceRuns))if(r.groupId===id)for(const step of r.steps)if(step.clientMsgId)planned.add(step.clientMsgId)
+  const items=rows.slice(0,limit).map(({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode})=>({agentRunId:related.get(clientMsgId),scheduled:planned.has(clientMsgId),msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode}))
   return {items,nextCursor:rows.length>limit?Buffer.from(key(rows[limit-1])).toString('base64url'):null}
 }
 function runInfo(r:any,detail=false){
@@ -127,13 +131,21 @@ export async function route(method:string,u:URL,b:any){
   if(root==='agent-runs'&&method==='GET')return read(s=>ok(runInfo(get(s.runs,id,'RUN_NOT_FOUND'),true)))
   if(root==='jobs'&&method==='GET')return read(s=>ok(get(s.jobs,id,'JOB_NOT_FOUND')))
   if(root!=='groups')return
-  if(!id&&method==='GET')return read(s=>ok(Object.values<any>(s.groups).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))))
+  if(!id&&method==='GET')return read(s=>{
+    const last=new Map<string,any>(), latest=new Map<string,any>()
+    for(const m of Object.values<any>(s.messages))if(!last.has(m.groupId)||last.get(m.groupId).sentAt<m.sentAt)last.set(m.groupId,m)
+    for(const r of Object.values<any>(s.runs))if(!latest.has(r.groupId)||latest.get(r.groupId).startedAt<r.startedAt)latest.set(r.groupId,r)
+    return ok(Object.values<any>(s.groups).map(({pendingAgentMessages,...g})=>{
+      const m=last.get(g.id), r=latest.get(g.id)
+      return {...g,lastText:m?.text?.slice(0,120),lastAt:m?.sentAt,attention:r?.status==='blocked'&&(!m?.isOwn||m.sentAt<r.endedAt)}
+    }).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)))
+  })
   if(!id&&method==='POST')return tx(s=>{
     const {creatorAccountId,memberAccountIds:ids}=b
     if(!Array.isArray(ids)||!ids.length||[...ids,creatorAccountId].some(id=>typeof id!=='string')||
       new Set([...ids,creatorAccountId]).size!==ids.length+1)fail(400,'VALIDATION_ERROR')
     if([...ids,creatorAccountId].some(id=>s.accounts[id]?.status!=='online'))fail(422,'ACCOUNT_NOT_ONLINE')
-    return job(s,{groupId:randomUUID(),action:'create',creatorAccountId,memberAccountIds:ids})
+    return job(s,{groupId:randomUUID(),action:'create',creatorAccountId,memberAccountIds:ids,name:typeof b.name==='string'?b.name.trim().slice(0,60):''})
   })
   const group=(s:any)=>get(s.groups,id,'GROUP_NOT_FOUND')
   if(method==='GET')return read(s=>{
@@ -144,6 +156,10 @@ export async function route(method:string,u:URL,b:any){
   })
   if(method==='PATCH'&&!action)return tx(s=>{
     const g=group(s)
+    if('name'in b){
+      if(typeof b.name!=='string'||!b.name.trim()||b.name.length>60) fail(400,'VALIDATION_ERROR')
+      g.name=b.name.trim()
+    }
     for(const k of ['agentEnabled','autoKickEnabled'])if(k in b){
       if(typeof b[k]!=='boolean')fail(400,'VALIDATION_ERROR')
       g[k]=b[k]

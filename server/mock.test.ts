@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { duplexPair } from 'node:stream'
 import { test } from 'node:test'
+import { tools } from './agent.ts'
 import { startMock } from './mock.ts'
 
 // Exercise Node's HTTP parser in memory. No network listener is opened.
@@ -106,7 +107,8 @@ test('local gateway, durable replay, fault injection and agent turns', { timeout
   for (const text of ['你好', '[timeout]']) {
     const messages = [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({ triggerMessages: [{ text }] }) }] }]
     async function turn() {
-      const response = await json('/agent/turn', { runId: 'run', tools: [], messages })
+      await json('/agent/turn',{runId:'run',tools:[],messages},400)
+      const response = await json('/agent/turn', { runId: 'run', tools, messages })
       messages.push({ role: 'assistant', content: response.content })
       return response
     }

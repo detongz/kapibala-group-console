@@ -5,7 +5,7 @@ import { emit, read, tx } from './store.ts'
 const WALL = 60_000
 const MAX_TURNS = 12
 const RESULT_BYTES = 8192
-const tools = [
+export const tools = [
   tool('get_recent_messages', 'Read recent messages in chronological order.', {
     limit: { type: 'integer', minimum: 1, maximum: 50 },
   }),
@@ -236,7 +236,7 @@ function recent(s: any, groupId: string, limit: number) {
     .sort(chronological)
   const selected = all.slice(-Math.min(50, limit))
   const messages = selected.map(m => ({
-    ...project(m), text: clip(m.text ?? '', 500),
+    ...project(m), isOwn: !!m.isOwn, text: clip(m.text ?? '', 500),
   }))
   const result = { messages, truncated: messages.length < all.length ||
     selected.some((m, index) => messages[index]?.text !== m.text) }
@@ -272,7 +272,8 @@ function recordTurn(s: any, run: Run, response: ResponseData) {
     run.protocolErrors++
     step.isError = true
     step.errorCode = code
-    step.resultSummary = 'PROTOCOL_ERROR ' + code
+    step.name = step.toolUseId = step.input = null
+    step.resultSummary = 'PROTOCOL_ERROR ' + code + ': ' + (code==='TURN_TIMEOUT'?'Turn timed out.':code==='DUPLICATE_TOOL_USE_ID'?'Use a new tool ID.':'Expected one valid response block.')
     run.steps.push(step)
     run.messages.push(userText(step.resultSummary))
   }
@@ -304,7 +305,7 @@ function recordTurn(s: any, run: Run, response: ResponseData) {
   }
   run.protocolErrors = 0
   if (name === 'finish') {
-    step.resultSummary = clip(input.summary, 200)
+    complete(run, {ok:true})
     return finish(s, run, input.summary)
   }
   if (name === 'get_recent_messages') return complete(run, recent(s, run.groupId, input.limit))
@@ -315,7 +316,7 @@ function delivery(message: any, clientMsgId: string): Result | undefined {
   if (!message) return error('SEND_FAILED')
   const { deliveryStatus, failCode } = message
   if (deliveryStatus === 'accepted' || deliveryStatus === 'sent') return { clientMsgId, deliveryStatus }
-  if (failCode === 'GROUP_UNREACHABLE' || deliveryStatus === 'unreachable') return error('GROUP_UNREACHABLE')
+  if (failCode === 'GROUP_WRITE_FORBIDDEN' || failCode === 'GROUP_UNREACHABLE' || deliveryStatus === 'unreachable') return error('GROUP_UNREACHABLE')
   if (deliveryStatus === 'failed' || deliveryStatus === 'cancelled') return error('SEND_FAILED')
   return undefined
 }
@@ -408,7 +409,7 @@ async function waitForDelivery(clientMsgId: string, deadline: number) {
 
 async function removeUser(action: Extract<Action, { kind: 'kick' | 'confirm' }>, deadline: number) {
   const { base, byAccountId, targetPlatformUserId } = action
-  const success = { kicked: true, platform_user_id: targetPlatformUserId }
+  const success = { kicked: true }
   if (action.kind === 'kick') {
     const response = await request(base + '/kick', Math.min(5000, deadline - performance.now()), {
       byAccountId, targetPlatformUserId,
@@ -418,7 +419,7 @@ async function removeUser(action: Extract<Action, { kind: 'kick' | 'confirm' }>,
     if (response.data?.code === 'GROUP_UNREACHABLE' || response.status === 404) return error('GROUP_UNREACHABLE')
     if (['OWNER_LEFT','NO_PERMISSION'].includes(response.data?.code)) return error(response.data.code)
     if (response.status && response.status < 500 && response.status !== 408) return error('KICK_FAILED')
-    if (response.status === 504) await new Promise(resolve => setTimeout(resolve, Math.min(2020, Math.max(0, deadline - performance.now()))))
+    if (!response.status || response.status === 504) await new Promise(resolve => setTimeout(resolve, Math.min(2020, Math.max(0, deadline - performance.now()))))
   }
   const check = await request(base + '/members', Math.min(5000, deadline - performance.now()))
   const members = Array.isArray(check.data) ? check.data : check.data?.members

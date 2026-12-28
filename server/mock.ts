@@ -66,6 +66,13 @@ function blocks(message: Fields): Fields[] {
 }
 
 function agentTurn(body: Fields) {
+  const expected:Record<string,string[]>={get_recent_messages:['limit'],send_message:['text','idempotency_key'],kick_user:['platform_user_id','reason'],finish:['summary']}
+  if(!Array.isArray(body.tools)||body.tools.length!==4||Object.entries(expected).some(([name,keys])=>{
+    const tool=(body.tools as any[]).find(t=>t?.name===name)
+    const schema=tool?.input_schema
+    return !tool?.description||schema?.type!=='object'||!Array.isArray(schema.required)||schema.required.length!==keys.length||
+      keys.some(k=>!schema.required.includes(k)||!schema.properties?.[k])
+  }))throw new HttpError(400,'TOOLS_INVALID')
   const runId = field(body, 'runId')
   if (!Array.isArray(body.messages)) throw new HttpError(400, 'INVALID_MESSAGES')
   const messages = body.messages.map(object)
@@ -88,6 +95,11 @@ function agentTurn(body: Fields) {
   }
   if (!calls.some(c => c.name === 'get_recent_messages')) {
     return use('get_recent_messages', { limit: 10 })
+  }
+  if (trigger.includes('[finish]')) return use('finish',{summary:'已查阅消息，无需回复。'})
+  if (trigger.includes('[kick]')) {
+    if (!calls.some(c=>c.name==='kick_user')) return use('kick_user', {platform_user_id:last.senderPlatformUserId,reason:'演示移除外部测试成员'})
+    return use('finish',{summary:'已完成成员管理检查。'})
   }
   const sent = calls.filter(c => c.name === 'send_message').length
   if (sent === 0 || (sent === 1 && (trigger.includes('[timeout]')||trigger.includes('[late-504]')))) {
@@ -230,7 +242,8 @@ export async function startMock(port: number, file: string): Promise<() => void>
     }
     if (action === 'promote' || action === 'kick') {
       const by = online(field(body, 'byAccountId'))
-      if (!group.admins.includes(by)) throw new HttpError(403, 'NOT_ADMIN')
+      if (action==='kick' && !group.members.includes(group.admins[0]!)) throw new HttpError(409,'OWNER_LEFT')
+      if (!group.admins.includes(by)) throw new HttpError(403, 'NO_PERMISSION')
     }
     if (action === 'promote') {
       const target = platform(field(body, 'accountId'))
@@ -254,6 +267,10 @@ export async function startMock(port: number, file: string): Promise<() => void>
       const msgId = 'msg-' + randomUUID()
       const sentAt = new Date().toISOString()
       let senderPlatformUserId = 'external-' + groupId
+      if(action==='simulate' && text.includes('[kick]') && !group.members.includes(senderPlatformUserId)){
+        group.members.push(senderPlatformUserId)
+        emit('member_joined',{platformUserId:senderPlatformUserId})
+      }
       if (action === 'send') {
         senderPlatformUserId = online(field(body, 'accountId'))
         if (!group.members.includes(senderPlatformUserId)) throw new HttpError(409, 'NOT_MEMBER')

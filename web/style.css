@@ -1,13 +1,58 @@
-*{box-sizing:border-box}body{margin:0;font:14px/1.55 system-ui,sans-serif;color:#162e3c;background:#f4f7f7}
-button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:wait}button:focus-visible,input:focus-visible{outline:3px solid #8bcbbb}
-.signin{min-height:100vh;display:grid;place-items:center;background:radial-gradient(ellipse at top,#dbefeb,transparent 65%)}
-.signin section,.accounts .card{border:1px solid #dce6e6;border-radius:16px;background:white;box-shadow:0 8px 36px #1e383908}
-.signin section{padding:40px;width:min(420px,94vw)}.brand{font-weight:700;letter-spacing:.5px;font-size:17px;display:inline-flex;align-items:center;gap:10px}.brand b{display:inline-grid;place-items:center;width:32px;height:32px;color:white;background:#126854;border-radius:9px;font-size:24px}
-.signin h1{font-size:25px;margin:28px 0 18px}.signin input{display:block;width:100%;border:1px solid #cddcde;border-radius:8px;padding:10px;margin:5px 0 17px}.signin button{width:100%;border:0;background:#126854;color:white;padding:12px;border-radius:8px;font-weight:650}
-.signin aside{margin-top:22px;padding:14px 18px;border-radius:10px;background:#f4f8f8;color:#51666b;line-height:1.85}
-.top{background:white;border-bottom:1px solid #dce6e6}.top>div,.shell{width:min(1160px,94vw);margin:auto}.top>div,.accounts header,.tabs{display:flex;align-items:center;gap:20px}.top>div{height:68px}.top .brand,.accounts header>div{margin-right:auto}
-.top button,.tabs button,.accounts button{background:white;color:#22414b;border:1px solid #d3dfdf;border-radius:7px;padding:6px 13px}.tabs{padding:18px 0 0;border-bottom:1px solid #d2dede;margin-bottom:24px}
-.tabs button{color:#526872;border:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;padding:11px 4px;min-width:76px;font-weight:600}
-.tabs button[aria-pressed=true]{color:#126854;border-color:#126854}.accounts h1{margin:0;font-size:24px}.accounts p{margin:4px 0;color:#566e78}.accounts header{margin:0 0 18px}.accounts .card{overflow:auto;margin-bottom:44px}
-.accounts table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}.accounts td,.accounts th{padding:12px 20px;border-bottom:1px solid #edf1f2;height:58px}.accounts th{background:#fafcfc;color:#526872;font-size:13px;height:44px}.accounts tr:last-child td{border:0}.accounts button+button{margin-left:8px}.accounts .connect,.accounts button:hover,.top button:hover{background:#126854;color:white;border-color:#126854}
-.accounts .pill{font-size:13px;padding:4px 10px;border-radius:30px;color:#506574;background:#edf2f6}.accounts .online{background:#dff6eb;color:#136448}.accounts .rate_limited{color:#9d5909;background:#fff1ca}[role=alert]{color:#b13c2f}
+.signin {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 80% 94%, #dcd9ff 0, transparent 60%),
+    radial-gradient(ellipse at 15% 5%, #e1e9fd, transparent 60%), #f5f6fd;
+}
+.signin section {
+  background: white;
+  padding: 40px;
+  border-radius: 26px;
+  width: min(426px, 94vw);
+  box-shadow: 0 24px 75px #28246114;
+  border: 1px solid #fff;
+}
+.signin .brand {
+  color: var(--brand);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.signin h1 {
+  font-size: 26px;
+  margin: 30px 0 20px;
+}
+.signin form,
+.signin label {
+  display: grid;
+  gap: 10px;
+  font-weight: 500;
+}
+.signin input {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 12px;
+  outline-color: var(--brand);
+}
+.signin .btn {
+  padding: 13px;
+  margin-top: 14px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+.signin aside {
+  margin-top: 21px;
+  color: var(--ink-secondary);
+  line-height: 1.8;
+  font-size: 13px;
+  background: var(--bg-subtle);
+  padding: 12px 16px;
+  border-radius: 12px;
+}
+.signin [role='alert'] {
+  color: #b94449;
+}

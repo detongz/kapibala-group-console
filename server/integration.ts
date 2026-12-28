@@ -1,135 +1,454 @@
 // Run against a disposable schema and a separate local simulated gateway.
-import {test} from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {once} from 'node:events'
-import {Client} from 'pg'
-import {spawn,execFileSync} from 'node:child_process'
-import {randomBytes} from 'node:crypto'
-import {mkdtemp,rm} from 'node:fs/promises'
-import {join} from 'node:path'
-import {tmpdir} from 'node:os'
-import {setTimeout as sleep} from 'node:timers/promises'
+import { once } from 'node:events'
+import { Client } from 'pg'
+import { spawn, execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { setTimeout as sleep } from 'node:timers/promises'
 
-async function until<T>(query:()=>Promise<T>,ready:(r:T)=>boolean,ms=6000){
-  const end=Date.now()+ms
-  for(;;){
-    const result=await query()
-    if(ready(result))return result
-    if(Date.now()>end)throw Error('Timed out: '+JSON.stringify(result)?.slice(0,250))
+async function until<T>(query: () => Promise<T>, ready: (r: T) => boolean, ms = 6000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const result = await query()
+    if (ready(result)) return result
+    if (Date.now() > end) throw Error('Timed out: ' + JSON.stringify(result)?.slice(0, 250))
     await sleep(50)
   }
 }
-test('operator journey on a temporary database schema',{timeout:55000},async t=>{
-  const db=new Client({connectionString:process.env.DATABASE_URL})
+test('operator journey on a temporary database schema', { timeout: 90000 }, async (t) => {
+  const db = new Client({ connectionString: process.env.DATABASE_URL })
   await db.connect()
-  const schema='qa_'+randomBytes(6).toString('hex')
-  const dir=await mkdtemp(join(tmpdir(),'group-qa-'))
-  const port=20000+Math.floor(Math.random()*18000)
-  const env={...process.env,PGOPTIONS:'-c search_path='+schema,PORT:String(port),
-    MOCK_PORT:String(port+1),MOCK_FILE:join(dir,'mock.json'),AGENT_URL:'',GATEWAY_URL:''}
-  const base='http://127.0.0.1:'+port
-  let app:ReturnType<typeof spawn>|undefined
-  async function stop(){
-    if(!app||app.exitCode!==null||app.signalCode)return
-    const exit=once(app,'exit');app.kill('SIGTERM')
-    const timer=setTimeout(()=>app?.kill('SIGKILL'),2500)
-    await exit;clearTimeout(timer)
+  const schema = 'qa_' + randomBytes(6).toString('hex')
+  const dir = await mkdtemp(join(tmpdir(), 'group-qa-'))
+  const port = 20000 + Math.floor(Math.random() * 18000)
+  const env = {
+    ...process.env,
+    PGOPTIONS: '-c search_path=' + schema,
+    PORT: String(port),
+    MOCK_PORT: String(port + 1),
+    MOCK_FILE: join(dir, 'mock.json'),
+    AGENT_URL: '',
+    GATEWAY_URL: '',
   }
-  await db.query('CREATE SCHEMA '+schema)
-  t.after(async()=>{
+  const base = 'http://127.0.0.1:' + port
+  let app: ReturnType<typeof spawn> | undefined
+  async function stop() {
+    if (!app || app.exitCode !== null || app.signalCode) return
+    const exit = once(app, 'exit')
+    app.kill('SIGTERM')
+    const timer = setTimeout(() => app?.kill('SIGKILL'), 2500)
+    await exit
+    clearTimeout(timer)
+  }
+  await db.query('CREATE SCHEMA ' + schema)
+  t.after(async () => {
     await stop()
-    await db.query('DROP SCHEMA '+schema+' CASCADE')
+    await db.query('DROP SCHEMA ' + schema + ' CASCADE')
     await db.end()
-    await rm(dir,{recursive:true,force:true})
+    await rm(dir, { recursive: true, force: true })
   })
-  for(let i=0;i<2;i++)execFileSync(process.execPath,['server/store.ts'],{env})
-  async function start(){
-    app=spawn(process.execPath,['server/dev.ts'],{env,stdio:'inherit'})
-    await until(()=>fetch(base+'/api/health').then(r=>r.ok).catch(()=>false),Boolean)
+  for (let i = 0; i < 2; i++) execFileSync(process.execPath, ['server/store.ts'], { env })
+  async function start() {
+    app = spawn(process.execPath, ['server/dev.ts'], { env, stdio: 'inherit' })
+    await until(
+      () =>
+        fetch(base + '/api/health')
+          .then((r) => r.ok)
+          .catch(() => false),
+      Boolean,
+    )
   }
   await start()
-  let token=''
-  async function call(path:string,body?:object,verb=body?'POST':'GET',want?:number){
-    const r=await fetch(base+'/api/'+path,{method:verb,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})
-    const value:any=await r.json()
-    assert.ok(want?r.status===want:r.ok,path+' '+r.status+' '+JSON.stringify(value))
+  let token = ''
+  async function call(path: string, body?: object, verb = body ? 'POST' : 'GET', want?: number) {
+    const r = await fetch(base + '/api/' + path, {
+      method: verb,
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const value: any = await r.json()
+    assert.ok(want ? r.status === want : r.ok, path + ' ' + r.status + ' ' + JSON.stringify(value))
     return value
   }
-  const login=async(username:string)=>{token=(await call('auth/login',{username,password:username})).accessToken}
-  await login('viewer')
-  assert.equal((await call('accounts')).length,10)
-  await call('accounts/acc-01/connect',{},'POST',403)
-  await login('admin')
-  const ids=['acc-01','acc-02','acc-03']
-  for(const id of ids)await call('accounts/'+id+'/connect',{})
-  const {jobId}=await call('groups',{creatorAccountId:ids[0],memberAccountIds:ids.slice(1)})
-  const job=await until(()=>call('jobs/'+jobId),j=>j.status!=='running')
-  assert.equal(job.status,'finished',JSON.stringify(job.errors))
-  const g='groups/'+job.groupId
-  assert.deepEqual((await call(g)).members.map((m:any)=>m.role).sort(),['admin','creator','member'])
-  const list=async()=> (await call(g+'/messages')).items as any[]
-  const send=async(text:string)=> (await call(g+'/send',{text,accountId:ids[0]})).clientMsgId
-  const stage=(id:string,status:string)=>until(async()=> (await list()).find(m=>m.clientMsgId===id),m=>m?.deliveryStatus===status)
-  const runs=()=>call(g+'/agent-runs')
-  const simulate=async(text:string)=>{
-    const count=(await runs()).length
-    await call(g+'/simulate',{text})
-    const r=await until(runs,a=>a.length>count&&a[0].status!=='running',9000)
-    return call('agent-runs/'+r[0].id)
+  const login = async (username: string) => {
+    token = (await call('auth/login', { username, password: username })).accessToken
   }
-  await call(g,{agentEnabled:true},'PATCH')
-  await t.test('S1 and S3 · accepted then sent, no self-trigger',async()=>{
-    const id=await send('[pending] manual')
-    await stage(id,'accepted');await stage(id,'sent')
-    assert.equal((await runs()).length,0)
-    assert.equal((await list()).length,1)
+  await login('viewer')
+  assert.equal((await call('accounts')).length, 10)
+  await call('accounts/acc-01/connect', {}, 'POST', 403)
+  await login('admin')
+  const ids = ['acc-01', 'acc-02', 'acc-03']
+  for (const id of ids) await call('accounts/' + id + '/connect', {})
+  const { jobId } = await call('groups', { creatorAccountId: ids[0], memberAccountIds: ids.slice(1) })
+  const job = await until(
+    () => call('jobs/' + jobId),
+    (j) => j.status !== 'running',
+  )
+  assert.equal(job.status, 'finished', JSON.stringify(job.errors))
+  const g = 'groups/' + job.groupId
+  assert.deepEqual((await call(g)).members.map((m: any) => m.role).sort(), ['admin', 'creator', 'member'])
+  const list = async () => (await call(g + '/messages')).items as any[]
+  const send = async (text: string) => (await call(g + '/send', { text, accountId: ids[0] })).clientMsgId
+  const stage = (id: string, status: string) =>
+    until(
+      async () => (await list()).find((m) => m.clientMsgId === id),
+      (m) => m?.deliveryStatus === status,
+    )
+  const runs = () => call(g + '/agent-runs')
+  const simulate = async (text: string) => {
+    const count = (await runs()).length
+    await call(g + '/simulate', { text })
+    const r = await until(runs, (a) => a.length > count && a[0].status !== 'running', 9000)
+    return call('agent-runs/' + r[0].id)
+  }
+  await call(g, { agentEnabled: true }, 'PATCH')
+  await t.test('S1 and S3 · accepted then sent, no self-trigger', async () => {
+    const id = await send('[pending] manual')
+    await stage(id, 'accepted')
+    await stage(id, 'sent')
+    assert.equal((await runs()).length, 0)
+    assert.equal((await list()).length, 1)
   })
-  await t.test('S2 · duplicate event creates one run and one inbound row',async()=>{
-    const run=await simulate('[duplicate] welcome')
-    assert.equal(run.status,'finished')
-    assert.equal((await runs()).length,1)
-    assert.equal((await list()).filter(m=>m.text.includes('welcome')).length,2)
+  await t.test('S2 · duplicate event creates one run and one inbound row', async () => {
+    const run = await simulate('[duplicate] welcome')
+    assert.equal(run.status, 'finished')
+    assert.equal((await runs()).length, 1)
+    assert.equal((await list()).filter((m) => m.text.includes('welcome')).length, 2)
   })
-  await t.test('S4 · rate limit delays delivery',async()=>{
-    const id=await send('[rate-limit] please wait')
-    await until(()=>call('accounts'),a=>a.some((x:any)=>x.status==='rate_limited'))
-    await stage(id,'sent')
+  await t.test('S4 · rate limit delays delivery', async () => {
+    const id = await send('[rate-limit] please wait')
+    await until(
+      () => call('accounts'),
+      (a) => a.some((x: any) => x.status === 'rate_limited'),
+    )
+    await stage(id, 'sent')
   })
-  await t.test('S5 · late receipt after 504, repeated tool key',async()=>{
-    const r=await simulate('[late-504] once')
-    assert.equal(r.status,'finished')
-    const sends=r.steps.filter((x:any)=>x.name==='send_message')
-    assert.equal(sends.length,2)
-    assert.equal(sends.filter((x:any)=>x.auditVerdict==='pass').length,1)
-    assert.equal(JSON.parse(sends[1].resultSummary).deliveryStatus,'sent')
-    assert.equal((await list()).filter(m=>m.isOwn&&m.text.includes('once')).length,1)
+  await t.test('S5 · late receipt after 504, repeated tool key', async () => {
+    const r = await simulate('[late-504] once')
+    assert.equal(r.status, 'finished')
+    const sends = r.steps.filter((x: any) => x.name === 'send_message')
+    assert.equal(sends.length, 2)
+    assert.equal(sends.filter((x: any) => x.auditVerdict === 'pass').length, 1)
+    assert.equal(JSON.parse(sends[1].resultSummary).deliveryStatus, 'sent')
+    assert.equal((await list()).filter((m) => m.isOwn && m.text.includes('once')).length, 1)
   })
-  await t.test('S6 · malformed model response and invalid tool',async()=>{
-    const run=await simulate('[bad-json]')
-    assert.deepEqual(run.steps.map((s:any)=>s.errorCode),['BAD_JSON','UNKNOWN_TOOL',null])
-    assert.equal(run.steps[0].rawResponse,'{bad')
+  await t.test('S6 · malformed model response and invalid tool', async () => {
+    const run = await simulate('[bad-json]')
+    assert.deepEqual(
+      run.steps.map((s: any) => s.errorCode),
+      ['BAD_JSON', 'UNKNOWN_TOOL', null],
+    )
+    assert.equal(run.steps[0].rawResponse, '{bad')
   })
-  await t.test('inconclusive audit blocks the action',async()=>{
-    const r=await simulate('[audit-block]')
-    assert.equal(r.status,'blocked')
-    assert.equal((await list()).filter(m=>m.isOwn&&m.text.includes('[audit-block]')).length,0)
+  await t.test('inconclusive audit blocks the action', async () => {
+    const r = await simulate('[audit-block]')
+    assert.equal(r.status, 'blocked')
+    assert.equal((await list()).filter((m) => m.isOwn && m.text.includes('[audit-block]')).length, 0)
   })
-  const sequenceId=(await call('sequences',{name:'review',steps:[1,2,3].map(index=>({
-    index,accountRole:index===1?'admin':'member',text:index===3?'room {room}':'hello '+index,delaySeconds:1
-  }))})).id
-  await t.test('S8 · missing variable on last step starts nothing',async()=>{
-    const e=await call(g+'/sequence-runs',{sequenceId},'POST',422)
-    assert.equal(e.error.stepIndex,3);assert.equal(e.error.key,'room')
-    assert.equal((await call(g+'/sequence-runs')).length,0)
+  const sequenceId = (
+    await call('sequences', {
+      name: 'review',
+      steps: [1, 2, 3].map((index) => ({
+        index,
+        accountRole: index === 1 ? 'admin' : 'member',
+        text: index === 3 ? 'room {room}' : 'hello ' + index,
+        delaySeconds: 1,
+      })),
+    })
+  ).id
+  await t.test('S8 · missing variable on last step starts nothing', async () => {
+    const e = await call(g + '/sequence-runs', { sequenceId }, 'POST', 422)
+    assert.equal(e.error.stepIndex, 3)
+    assert.equal(e.error.key, 'room')
+    assert.equal((await call(g + '/sequence-runs')).length, 0)
   })
-  await t.test('S7 · concurrent start and recovery after restart',async()=>{
-    const results=await Promise.all([1,2].map(()=>fetch(base+'/api/'+g+'/sequence-runs',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({sequenceId,vars:{room:'A'}})})))
-    assert.deepEqual(results.map(r=>r.status).sort(),[201,409])
-    const {runId}:any=await results.find(r=>r.status===201)!.json()
-    await stop();await start()
-    await until(()=>call('sequence-runs/'+runId),r=>r.status==='finished',9500)
-    assert.equal((await list()).filter(m=>m.text==='room A').length,1)
+  await t.test('S7 · concurrent start and recovery after restart', async () => {
+    const results = await Promise.all(
+      [1, 2].map(() =>
+        fetch(base + '/api/' + g + '/sequence-runs', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token },
+          body: JSON.stringify({ sequenceId, vars: { room: 'A' } }),
+        }),
+      ),
+    )
+    assert.deepEqual(results.map((r) => r.status).sort(), [201, 409])
+    const { runId }: any = await results.find((r) => r.status === 201)!.json()
+    await stop()
+    await start()
+    await until(
+      () => call('sequence-runs/' + runId),
+      (r) => r.status === 'finished',
+      9500,
+    )
+    assert.equal((await list()).filter((m) => m.text === 'room A').length, 1)
   })
-  await call('auth/logout',{})
-  await call('accounts',undefined,'GET',401)
+  await t.test('explicit finish, policy check and removal of a simulated guest', async () => {
+    const done = await simulate('[finish]')
+    assert.equal(done.endReason, 'final')
+    assert.equal(done.steps.at(-1).resultSummary, '{"ok":true}')
+    const denied = await simulate('[kick]')
+    assert.ok(denied.steps.some((step: any) => step.errorCode === 'POLICY_DENIED'))
+    await call(g, { autoKickEnabled: true }, 'PATCH')
+    const kicked = await simulate('[kick]')
+    const step = kicked.steps.find((x: any) => x.name === 'kick_user')
+    assert.equal(step.auditVerdict, 'pass')
+    assert.deepEqual(JSON.parse(step.resultSummary), { kicked: true })
+    await until(
+      () => call(g),
+      (group) => group.members.every((m: any) => m.accountId),
+    )
+    await call(g, { autoKickEnabled: false }, 'PATCH')
+  })
+  await t.test(
+    'restart while the gateway receipt is pending keeps runId and never replays the send',
+    async () => {
+      await call(g + '/simulate', { text: '[late-504] restart-check' })
+      const message = await until(
+        async () => (await list()).find((m) => m.isOwn && m.text.includes('restart-check')),
+        (m) => m?.deliveryStatus === 'unknown',
+      )
+      const before = (await runs())[0]
+      assert.equal(before.status, 'running')
+      await stop()
+      await start()
+      const after = await until(
+        () => call('agent-runs/' + before.id),
+        (r) => r.status !== 'running',
+        9000,
+      )
+      assert.equal(after.status, 'finished')
+      assert.equal(
+        after.steps.filter((v: any) => v.name === 'send_message' && v.auditVerdict === 'pass').length,
+        1,
+      )
+      await stage(message.clientMsgId, 'sent')
+      assert.equal((await list()).filter((m) => m.isOwn && m.text.includes('restart-check')).length, 1)
+    },
+  )
+  if (process.env.RUN_E2E === '1')
+    await t.test('Console · viewer, real run step details, offline replay, admin preflight', async () => {
+      const { chromium } = await import('playwright-core')
+      const browser = await chromium.launch({
+        headless: true,
+        executablePath: process.env.CHROMIUM_PATH || undefined,
+      })
+      try {
+        const p = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+        p.setDefaultTimeout(4000)
+        await p.addInitScript(() => {
+          const Native = window.WebSocket
+          ;(window as any).WebSocket = class extends Native {
+            constructor(u: string, proto?: string | string[]) {
+              super(u, proto)
+              if (new URL(u).pathname === '/ws') {
+                ;(window as any).qaWS = this
+                this.addEventListener('message', (e) => {
+                  const v = JSON.parse(e.data)
+                  if (v.seq) (window as any).qaSeq = v.seq
+                  if (v.type === 'auth' && v.success) (window as any).qaAuthed = true
+                })
+              }
+            }
+          }
+        })
+        const q = (s: string) => p.locator(s)
+        const click = (name: string) => p.getByRole('button', { name, exact: true }).first().click()
+        const signin = async (v: string) => {
+          await p.goto(base)
+          await q('input[autocomplete=username]').fill(v)
+          await q('input[type=password]').fill(v)
+          await click('登录')
+          await click('服务账号')
+          await q('tbody tr').first().waitFor()
+        }
+        await signin('viewer')
+        assert.equal(await q('tbody button').count(), 0)
+        await click('群组')
+        await click('运行记录')
+        await q('.grp-run-item').first().waitFor()
+        assert.equal(await q('textarea:visible').count(), 0)
+        assert((await q('.grp-run-item--blocked').count()) > 0)
+        await q('.grp-run-item').filter({ hasText: '协议恢复完成' }).first().click()
+        await q('.grp-steps-list').waitFor()
+        const s = await q('.grp-steps-list').innerText()
+        assert(s.includes('BAD_JSON') && s.includes('UNKNOWN_TOOL') && s.includes('{bad'))
+        console.log('browser: viewer, blocked, rawResponse, error codes verified')
+        if (process.env.QAPATH) await p.screenshot({ path: process.env.QAPATH + '/异常原文实测.png' })
+        await p.reload()
+        await click('群组')
+        await q('.grp-msg-row').first().waitFor()
+        await p.waitForFunction(() => !!(window as any).qaAuthed)
+        await send('before-offline')
+        await q('.grp-msg-bubble').filter({ hasText: 'before-offline' }).first().waitFor()
+        await sleep(550)
+        const lastSeq = await p.evaluate(() => (window as any).qaSeq)
+        await p.context().setOffline(true)
+        await p.evaluate(() => {
+          ;(window as any).qaAuthed = false
+          ;(window as any).qaWS.close()
+        })
+        await sleep(240)
+        await send('qa-offline-replay')
+        await until(list, (ms) =>
+          ms.some((m) => m.text === 'qa-offline-replay' && m.deliveryStatus === 'sent'),
+        )
+        assert.equal(await q('.grp-msg-bubble').filter({ hasText: 'qa-offline-replay' }).count(), 0)
+        const begin = Date.now()
+        await p.context().setOffline(false)
+        const msg = q('.grp-msg-bubble').filter({ hasText: 'qa-offline-replay' })
+        await msg.first().waitFor({ timeout: 3000 })
+        const elapsed = Date.now() - begin
+        assert(elapsed <= 3000)
+        assert(await p.evaluate(() => (window as any).qaAuthed))
+        const nextSeq = await p.evaluate(() => (window as any).qaSeq)
+        assert(nextSeq > lastSeq)
+        console.log('browser: replay ms', elapsed, 'seq', lastSeq, nextSeq)
+        await sleep(700)
+        assert.equal(await msg.count(), 1)
+        await click('退出登录')
+        await signin('admin')
+        await click('群组')
+        await click('定时序列')
+        await click('预检序列')
+        await p.getByText('启动前预检', { exact: true }).waitFor()
+        const body = await q('body').innerText()
+        console.log('browser: preflight', body.slice(-230))
+        assert(body.includes('缺少变量') && body.includes('room'))
+        assert(await p.getByRole('button', { name: '确认启动' }).isDisabled())
+        if (process.env.QAPATH) await p.screenshot({ path: process.env.QAPATH + '/预检实测.png' })
+        await click('返回修改')
+        await click('关闭侧栏')
+        const input = q('#chatTextarea')
+        await input.fill('first draft')
+        await q('.speaker-pill').nth(1).click()
+        assert.equal(await input.inputValue(), '')
+        await input.fill('second draft')
+        await q('.speaker-pill').nth(0).click()
+        assert.equal(await input.inputValue(), 'first draft')
+        await click('＋ 建群')
+        await click('下一步')
+        await q('dialog input.text-input').fill('验收群')
+        await q('[data-toggle-member]').first().click()
+        await q('[data-toggle-member]').last().click()
+        await click('下一步')
+        await click('确认创建群组')
+        await q('.chat-header-title').filter({ hasText: '验收群' }).waitFor()
+        assert.equal(await input.inputValue(), '')
+        assert.equal(await q('[aria-label="自动回复"]').getAttribute('aria-checked'), 'false')
+        await input.fill('仅发验收群')
+        await q('#sendMsgBtn').click()
+        await q('.grp-msg-row').filter({ hasText: '已发出' }).waitFor()
+        await click('定时序列')
+        await q('.ksq-context-name').filter({ hasText: '验收群' }).waitFor()
+        await q('.ksq input').first().fill('青山厅')
+        await click('预检序列')
+        await q('.ksq-values').filter({ hasText: '青山厅' }).first().waitFor()
+        await click('确认启动')
+        await q('.grp-msg-bubble').filter({ hasText: 'room 青山厅' }).first().waitFor({ timeout: 9000 })
+        await q('.conv-item').nth(1).click()
+        assert.equal(await input.inputValue(), 'first draft')
+        assert.equal(await q('.drawer-pane').count(), 0)
+        assert.equal(await q('.grp-msg-bubble').filter({ hasText: '仅发验收群' }).count(), 0)
+        await q('.conv-item').first().click()
+        await q('[aria-label="自动回复"]').click()
+        await p.waitForFunction(
+          () => document.querySelector('[aria-label="自动回复"]')?.getAttribute('aria-checked') === 'true',
+        )
+        await click('演示')
+        await click('审核无结果')
+        await click('模拟外部来信')
+        await q('#takeOver').waitFor()
+        await q('#takeOver').click()
+        assert.equal(await p.evaluate(() => document.activeElement?.id), 'chatTextarea')
+        await input.fill('我来处理')
+        await q('#sendMsgBtn').click()
+        await q('#takeOver').waitFor({ state: 'hidden' })
+        console.log(
+          'browser: draft isolation, group creation, manual send, locked sequence target + successful live dispatch, blocked takeover OK',
+        )
+        await click('群详情')
+        await click('全员退群')
+        await click('确认全员退群')
+        await q('.readonly-footer').waitFor()
+        assert.equal(await q('#chatTextarea').count(), 0)
+        console.log('browser: leave-all read-only OK')
+      } finally {
+        await browser.close()
+      }
+    })
+  await t.test(
+    'two application processes share a single running agent and drain one pending batch after leader loss',
+    async () => {
+      const otherPort = port + 2
+      const other = 'http://127.0.0.1:' + otherPort
+      const standby = spawn(process.execPath, ['server/dev.ts'], {
+        env: { ...env, PORT: String(otherPort) },
+        stdio: 'inherit',
+      })
+      try {
+        await until(
+          () =>
+            fetch(other + '/api/health')
+              .then((r) => r.ok)
+              .catch(() => false),
+          Boolean,
+        )
+        await call(g, { agentEnabled: true }, 'PATCH')
+        const count = (await runs()).length
+        await call(g + '/simulate', { text: '[late-504] primary-handoff' })
+        await until(
+          async () => (await list()).find((m) => m.isOwn && m.text.includes('primary-handoff')),
+          (m) => m?.deliveryStatus === 'unknown',
+        )
+        const first = (await runs())[0]
+        assert.equal(first.status, 'running')
+        for (const origin of [base, other]) {
+          const response = await fetch(origin + '/api/' + g + '/simulate', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'queued-' + origin.slice(-5) }),
+          })
+          assert.equal(response.status, 202)
+        }
+        await until(
+          list,
+          (items) => items.filter((m) => !m.isOwn && m.text.startsWith('queued-')).length === 2,
+        )
+        assert.equal((await runs()).length, count + 1)
+        const exited = once(app!, 'exit')
+        app!.kill('SIGKILL')
+        await exited
+        async function readOther(path: string) {
+          const res = await fetch(other + '/api/' + path, { headers: { Authorization: 'Bearer ' + token } })
+          assert.equal(res.status, 200)
+          return res.json() as Promise<any>
+        }
+        const final = await until(
+          () => readOther(g + '/agent-runs'),
+          (rows) => rows.length === count + 2 && !rows.some((r: any) => r.status === 'running'),
+          12000,
+        )
+        assert.equal(final[1].id, first.id)
+        assert.equal(final[1].status, 'finished')
+        assert.equal(final[0].status, 'finished')
+        const items = (await readOther(g + '/messages')).items
+        assert.equal(items.filter((m: any) => m.isOwn && m.text.includes('primary-handoff')).length, 1)
+        assert.equal(items.filter((m: any) => m.isOwn && m.text.includes('queued-')).length, 1)
+      } finally {
+        if (standby.exitCode === null && standby.signalCode === null) {
+          const exit = once(standby, 'exit')
+          standby.kill('SIGTERM')
+          await exit
+        }
+      }
+      await start()
+    },
+  )
+  await call('auth/logout', {})
+  await call('accounts', undefined, 'GET', 401)
 })

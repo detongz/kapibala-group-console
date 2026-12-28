@@ -5,15 +5,21 @@ import { test } from 'node:test'
 // Import a fresh leader against a JSON-only store. No service or real outbox is used.
 async function fixture(t: import('node:test').TestContext) {
   const group: any = {
-    id: 'g', gatewayGroupId: 'gg', agentEnabled: true, autoKickEnabled: true, status: 'active',
+    id: 'g',
+    gatewayGroupId: 'gg',
+    agentEnabled: true,
+    autoKickEnabled: true,
+    status: 'active',
     members: [
       { accountId: 'a', role: 'member', platformUserId: 'one' },
       { accountId: 'b', role: 'admin', platformUserId: 'two' },
     ],
   }
   let state: any = {
-    groups: { g: group }, accounts: { a: { status: 'online' }, b: { status: 'online' } },
-    messages: {}, runs: {},
+    groups: { g: group },
+    accounts: { a: { status: 'online' }, b: { status: 'online' } },
+    messages: {},
+    runs: {},
   }
   const events: string[] = []
   const calls: Record<string, any[]> = {}
@@ -25,7 +31,9 @@ async function fixture(t: import('node:test').TestContext) {
       assert.ok(!(result instanceof Promise))
       return result
     },
-    async read(fn: (s: any) => any) { return fn(state) },
+    async read(fn: (s: any) => any) {
+      return fn(state)
+    },
     emit(_s: any, type: string, payload: any) {
       assert.equal(type, 'agent_run')
       events.push(payload.status)
@@ -38,7 +46,9 @@ async function fixture(t: import('node:test').TestContext) {
   }
   const key = 'agent-test-' + crypto.randomUUID()
   Reflect.set(globalThis, key, store)
-  t.after(() => { Reflect.deleteProperty(globalThis, key) })
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, key)
+  })
   const source = 'export const {tx,read,emit,enqueue}=globalThis[' + JSON.stringify(key) + ']'
   async function load(): Promise<typeof import('./agent.ts')> {
     const url = new URL('./agent.ts?' + crypto.randomUUID(), import.meta.url).href
@@ -50,7 +60,11 @@ async function fixture(t: import('node:test').TestContext) {
         return next(specifier, context)
       },
     })
-    try { return await import(url) } finally { hooks.deregister() }
+    try {
+      return await import(url)
+    } finally {
+      hooks.deregister()
+    }
   }
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     const op = url.split('/').at(-1)!
@@ -62,14 +76,23 @@ async function fixture(t: import('node:test').TestContext) {
   })
   let leader = await load()
   function message(n: number, text = 'msg ' + n) {
-    const msg = { groupId: 'g', text, msgId: String(n), senderPlatformUserId: 'other',
-      sentAt: new Date(1000 * n).toISOString() }
+    const msg = {
+      groupId: 'g',
+      text,
+      msgId: String(n),
+      senderPlatformUserId: 'other',
+      sentAt: new Date(1000 * n).toISOString(),
+    }
     state.messages[n] = msg
     leader.trigger(state, state.groups.g, msg)
   }
   message(1)
   return {
-    message, calls, responses, events, group,
+    message,
+    calls,
+    responses,
+    events,
+    group,
     run: () => (Object.values(state.runs) as any[]).at(-1),
     tick: () => leader.tickAgents(),
     sent: () => sent,
@@ -83,7 +106,7 @@ async function fixture(t: import('node:test').TestContext) {
   }
 }
 
-test('overlapping ticks make one turn and drain new messages in chronological order', async t => {
+test('overlapping ticks make one turn and drain new messages in chronological order', async (t) => {
   const f = await fixture(t)
   f.message(3)
   f.message(2)
@@ -92,10 +115,13 @@ test('overlapping ticks make one turn and drain new messages in chronological or
   assert.equal(f.calls['turn']?.length, 1)
   assert.deepEqual(f.events, ['running', 'finished', 'running'])
   const prompt = JSON.parse(f.run().messages[0].content[0].text)
-  assert.deepEqual(prompt.triggerMessages.map((m: any) => m.msgId), ['2', '3'])
+  assert.deepEqual(
+    prompt.triggerMessages.map((m: any) => m.msgId),
+    ['2', '3'],
+  )
 })
 
-test('a repeated key survives leader restart and skips the second audit and enqueue', async t => {
+test('a repeated key survives leader restart and skips the second audit and enqueue', async (t) => {
   const f = await fixture(t)
   const input = { text: 'hi', idempotency_key: 'one' }
   f.tool('send_message', input)
@@ -105,11 +131,13 @@ test('a repeated key survives leader restart and skips the second audit and enqu
   await f.tick()
   assert.equal(f.sent(), 1)
   assert.equal(f.calls['audit']?.length, 1)
-  assert.deepEqual(JSON.parse(f.run().messages.at(-1).content[0].content),
-    { clientMsgId: 'client-1', deliveryStatus: 'accepted' })
+  assert.deepEqual(JSON.parse(f.run().messages.at(-1).content[0].content), {
+    clientMsgId: 'client-1',
+    deliveryStatus: 'accepted',
+  })
 })
 
-test('audit fails closed after three inconclusive responses', async t => {
+test('audit fails closed after three inconclusive responses', async (t) => {
   const f = await fixture(t)
   f.responses['audit'] = { verdict: 'unknown' }
   f.tool('send_message', { text: 'test', idempotency_key: 'key' })
@@ -119,7 +147,7 @@ test('audit fails closed after three inconclusive responses', async t => {
   assert.equal(f.run().endReason, 'audit_blocked')
 })
 
-test('kick timeout uses the member list without another POST', async t => {
+test('kick timeout uses the member list without another POST', async (t) => {
   const f = await fixture(t)
   f.responses['kick'] = new DOMException('timeout', 'TimeoutError')
   f.responses['members'] = { members: [] }
@@ -130,21 +158,23 @@ test('kick timeout uses the member list without another POST', async t => {
   assert.equal(f.run().steps[0].isError, false)
 })
 
-test('protocol errors distinguish invalid calls, duplicate IDs and malformed JSON', async t => {
+test('protocol errors distinguish invalid calls, duplicate IDs and malformed JSON', async (t) => {
   const f = await fixture(t)
   f.tool('send_message', {}, 'same')
   await f.tick()
   await f.tick()
   f.responses['turn'] = '{bad'
   await f.tick()
-  assert.deepEqual(f.run().steps.map((step: any) => step.errorCode),
-    ['INVALID_INPUT', 'DUPLICATE_TOOL_USE_ID', 'BAD_JSON'])
+  assert.deepEqual(
+    f.run().steps.map((step: any) => step.errorCode),
+    ['INVALID_INPUT', 'DUPLICATE_TOOL_USE_ID', 'BAD_JSON'],
+  )
   assert.equal(f.run().endReason, 'protocol_errors')
   assert.equal(f.run().messages[2].content[0].type, 'tool_result')
   assert.equal(f.run().messages[3].content[0].type, 'text')
 })
 
-test('recent messages include new arrivals and keep valid JSON under 8 KiB', async t => {
+test('recent messages include new arrivals and keep valid JSON under 8 KiB', async (t) => {
   const f = await fixture(t)
   for (let i = 2; i <= 60; i++) f.message(i, '猫'.repeat(700))
   f.tool('get_recent_messages', { limit: 50 })
@@ -158,7 +188,7 @@ test('recent messages include new arrivals and keep valid JSON under 8 KiB', asy
   assert.equal(messages.at(-2).msgId, '59')
 })
 
-test('turn budget is exhausted after twelve tools', async t => {
+test('turn budget is exhausted after twelve tools', async (t) => {
   const f = await fixture(t)
   for (let n = 0; n < 12; n++) {
     f.tool('get_recent_messages', { limit: 1 })
@@ -168,7 +198,7 @@ test('turn budget is exhausted after twelve tools', async t => {
   assert.equal(f.group.activeAgentRunId, null)
 })
 
-test('disabled groups stop before further model calls', async t => {
+test('disabled groups stop before further model calls', async (t) => {
   const f = await fixture(t)
   f.group.agentEnabled = false
   await f.tick()
@@ -176,11 +206,114 @@ test('disabled groups stop before further model calls', async t => {
   assert.equal(f.calls['turn'], undefined)
 })
 
-test('a persisted exhausted clock is enforced on restart', async t => {
+test('a persisted exhausted clock is enforced on restart', async (t) => {
   const f = await fixture(t)
   f.run().elapsedMs = 60_000
   await f.restart()
   await f.tick()
   assert.equal(f.run().endReason, 'wall_clock')
   assert.equal(f.calls['turn'], undefined)
+})
+
+test('four required tools, same run, capped history and explicit finish receipt', async (t) => {
+  const f = await fixture(t)
+  for (let i = 2; i <= 52; i++) f.message(i)
+  f.tool('get_recent_messages', { limit: 100000 })
+  await f.tick()
+  const first = f.calls.turn[0]
+  assert.deepEqual(
+    first.tools.map((v: any) => v.name),
+    ['get_recent_messages', 'send_message', 'kick_user', 'finish'],
+  )
+  for (const { input_schema: s } of first.tools) assert.deepEqual(s.required, Object.keys(s.properties))
+  const content = JSON.parse(f.run().messages.at(-1).content[0].content)
+  assert.equal(content.messages.length, 50)
+  assert.equal(content.messages[0].msgId, '3')
+  assert.equal(content.messages[49].isOwn, false)
+  assert.equal(content.truncated, true)
+  const old = f.run()
+  f.tool('finish', { summary: 'done' })
+  await f.tick()
+  assert.equal(old.summary, 'done')
+  assert.equal(old.endReason, 'final')
+  assert.equal(old.steps.at(-1).resultSummary, '{"ok":true}')
+  assert.equal(f.calls.turn[1].runId, first.runId)
+  assert.equal(f.sent(), 0)
+})
+
+test('rejected audit does not consume the key, retry requires pass', async (t) => {
+  const f = await fixture(t)
+  const input = { text: 'hello', idempotency_key: 'try-again' }
+  f.responses.audit = { verdict: 'fail' }
+  f.tool('send_message', input)
+  await f.tick()
+  assert.equal(f.sent(), 0)
+  assert.equal(f.run().steps[0].errorCode, 'AUDIT_REJECTED')
+  f.responses.audit = { verdict: 'pass' }
+  f.tool('send_message', input)
+  await f.tick()
+  assert.equal(f.calls.audit.length, 2)
+  assert.equal(f.sent(), 1)
+})
+test('kick checks policy, role, exact audit body, and preserves gateway errors', async (t) => {
+  const f = await fixture(t)
+  const input = { platform_user_id: 'guest', reason: 'spam' }
+  f.group.autoKickEnabled = false
+  f.tool('kick_user', input)
+  await f.tick()
+  assert.equal(f.run().steps[0].errorCode, 'POLICY_DENIED')
+  f.group.autoKickEnabled = true
+  f.group.members[1].role = 'member'
+  f.tool('kick_user', input)
+  await f.tick()
+  assert.equal(f.run().steps[1].errorCode, 'NO_AVAILABLE_ACCOUNT')
+  assert.equal(f.calls.kick?.length ?? 0, 0)
+  f.group.members[1].role = 'admin'
+  for (const code of ['OWNER_LEFT', 'NO_PERMISSION']) {
+    f.responses.kick = { code, error: true, kicked: false }
+    f.tool('kick_user', input)
+    await f.tick()
+    assert.equal(f.run().steps.at(-1).errorCode, code)
+  }
+  assert.equal(f.calls.audit[0].text, JSON.stringify({ action: 'kick', ...input }))
+  assert.equal(f.calls.kick[0].byAccountId, 'b')
+})
+test('malformed turns are recorded, never executed', async (t) => {
+  const f = await fixture(t)
+  for (const body of [
+    '```json\n{}\n```',
+    { stop_reason: 'end_turn', content: [{}, {}] },
+    { stop_reason: 'tool_use', content: [{ type: 'text', text: 'no' }] },
+  ]) {
+    f.responses.turn = body
+    await f.tick()
+  }
+  assert.deepEqual(
+    f.run().steps.map((s: any) => s.errorCode),
+    ['BAD_JSON', 'BAD_JSON', 'BAD_JSON'],
+  )
+  assert.equal(f.run().endReason, 'protocol_errors')
+  assert.equal(f.sent(), 0)
+})
+
+test('timeouts are user protocol errors and do not append a tool', async (t) => {
+  const f = await fixture(t)
+  f.responses.turn = new DOMException('timeout', 'TimeoutError')
+  await f.tick()
+  assert.equal(f.run().steps[0].errorCode, 'TURN_TIMEOUT')
+  assert.equal(f.run().messages.at(-1).role, 'user')
+  assert.match(f.run().messages.at(-1).content[0].text, /^PROTOCOL_ERROR TURN_TIMEOUT:/)
+  assert.equal(f.sent(), 0)
+})
+test('unrecognized audit replies block after three tries in one step', async (t) => {
+  for (const value of ['{bad', {}, { verdict: 'allow' }]) {
+    const f = await fixture(t)
+    f.responses.audit = value
+    f.tool('send_message', { text: 'hello', idempotency_key: 'k' })
+    await f.tick()
+    assert.equal(f.sent(), 0)
+    assert.equal(f.calls.audit.length, 3)
+    assert.equal(f.run().steps.length, 1)
+    assert.equal(f.run().endReason, 'audit_blocked')
+  }
 })
