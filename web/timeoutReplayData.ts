@@ -206,7 +206,15 @@ function describeRecord(r: ReplayRecord, allInScenario: ReplayRecord[]): Omit<Re
       }
     case 'GET /messages/by-client-id': {
       const prev503 = allInScenario.find((item) => item.code === 503)
+      const prev504 = allInScenario.find((item) => item.code === 504)
       const delta503 = r.queries === 2 && prev503 ? r.ms - prev503.ms : undefined
+      const roundedDelta504 = prev504 ? r.ms - prev504.ms : undefined
+      const roundingNote =
+        roundedDelta504 !== undefined &&
+        r.since504ms !== undefined &&
+        roundedDelta504 !== r.since504ms
+          ? `（保留原始日志：单点四舍五入差值 ${r.ms} − ${prev504!.ms} = ${roundedDelta504} ms，原始 since504ms 与 UTC 差值为 ${r.since504ms} ms，属 1 ms 舍入差）`
+          : ''
       return delta503 !== undefined
         ? {
             tag: 'GET',
@@ -220,9 +228,12 @@ function describeRecord(r: ReplayRecord, allInScenario: ReplayRecord[]): Omit<Re
             tag: 'GET',
             tone: 'info',
             headline: `等待 ${r.since504ms ?? 0} ms 后按原号查回执`,
-            explanation: `满足 2,050 ms 等待窗口后（实测距 504 为 ${r.since504ms ?? 0} ms），按原 clientMsgId（${shortId}…）查询网关回执。`,
+            explanation: `满足 2,050 ms 等待窗口后（日志记录 since504ms=${r.since504ms ?? 0} ms${roundingNote}），按原 clientMsgId（${shortId}…）查询网关回执。`,
             demoDelayMs: 1500,
-            deltaLabel: `504 后 +${r.since504ms ?? 0} ms`,
+            deltaLabel:
+              roundedDelta504 !== undefined && r.since504ms !== undefined && roundedDelta504 !== r.since504ms
+                ? `since504 ${r.since504ms} ms (2385−217=${roundedDelta504})`
+                : `504 后 +${r.since504ms ?? 0} ms`,
           }
     }
     case 'GET response':
@@ -316,10 +327,10 @@ export const REPLAY_SCENARIOS: readonly ReplayScenario[] = [
   buildScenario('A', {
     shortLabel: '场景 A',
     title: '已到 504 · 查 200 不重发',
-    subtitle: '网关已保存消息但返回 504，等待 2,169 ms 后按原 clientMsgId 查回执返回 200，直接确认 sent。',
+    subtitle: '网关已保存消息但返回 504，等待约 2,169 ms（单点毫秒差 2385−217=2168 ms，1 ms 舍入差）后查回执 200，确认 sent。',
     sequenceLabel: '504 → GET 200',
     conclusion: '只发 1 次、查 1 次、落地 1 条：查到即停，避免超时盲目重发造成重复消息。',
-    boundaryNote: '依赖收到 504 后等待 2,050 ms 再查询；未覆盖超出网关可见性窗口的极端延迟。',
+    boundaryNote: '依赖收到 504 后等待 2,050 ms 再查询；保留原始日志单点 ms 与 since504ms（1 ms 四舍五入差），未覆盖超出可见性窗口的极端延迟。',
   }),
   buildScenario('B', {
     shortLabel: '场景 B',

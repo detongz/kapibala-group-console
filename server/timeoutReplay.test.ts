@@ -44,8 +44,15 @@ test('scenario A, B, C key timings, HTTP codes, and counters match measured log'
   assert.equal(a.finalPosts, 1)
   assert.equal(a.finalQueries, 1)
   assert.equal(a.finalLanded, 1)
+  const a504 = a.steps.find((s) => s.record.action === 'POST response' && s.record.code === 504)
   const aGet = a.steps.find((s) => s.record.action === 'GET /messages/by-client-id')
-  assert.equal(aGet?.record.since504ms, 2169)
+  assert.ok(a504 && aGet)
+  assert.equal(a504.record.ms, 217)
+  assert.equal(aGet.record.ms, 2385)
+  assert.equal(aGet.record.ms - a504.record.ms, 2168)
+  assert.equal(Date.parse(aGet.record.at) - Date.parse(a504.record.at), 2169)
+  assert.equal(aGet.record.since504ms, 2169)
+  assert.ok(aGet.explanation.includes('2385') && aGet.explanation.includes('2168') && aGet.explanation.includes('2169'))
   assert.ok(a.steps.some((s) => s.record.action === 'GET response' && s.record.code === 200))
 
   // Scenario B: not landed 504 -> wait 2151ms -> GET 404 -> resend once -> 202 accepted -> SSE confirms
