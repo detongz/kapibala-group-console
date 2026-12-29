@@ -119,6 +119,8 @@ function timeline(s:any,id:string,q:URLSearchParams){
   const limit=Number(q.get('limit')||50)
   if(!Number.isInteger(limit)||limit<1||limit>200)fail(400,'VALIDATION_ERROR')
   const before=q.get('before')
+  const since=q.has('sinceSeq')?Number(q.get('sinceSeq')):null
+  if(since!==null&&(!Number.isSafeInteger(since)||since<0||before))fail(400,'VALIDATION_ERROR')
   const key=(m:any)=>m.sentAt+'|'+(m.clientMsgId??m.msgId)
   let bound=''
   if(before)bound=Buffer.from(before,'base64url').toString()
@@ -128,11 +130,15 @@ function timeline(s:any,id:string,q:URLSearchParams){
   for(const r of Object.values<any>(s.runs))if(r.groupId===id)for(const send of r.sends)related.set(send.clientMsgId,r.id)
   const planned = new Set<string>()
   for(const r of Object.values<any>(s.sequenceRuns))if(r.groupId===id)for(const step of r.steps)if(step.clientMsgId)planned.add(step.clientMsgId)
-  const items=rows.slice(0,limit).map(({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode,localFilePath})=>({
+  const project=({msgId,clientMsgId,senderPlatformUserId,isOwn,text,sentAt,deliveryStatus,failCode,localFilePath}:any)=>({
     agentRunId:related.get(clientMsgId),scheduled:planned.has(clientMsgId),msgId,clientMsgId,senderPlatformUserId,
     isOwn,text,sentAt,deliveryStatus,failCode,localFilePath:localFilePath??null,
-  }))
-  return {items,nextCursor:rows.length>limit?Buffer.from(key(rows[limit-1])).toString('base64url'):null}
+  })
+  // Use the same committed snapshot for the watermark and the rows. sentAt
+  // can move on acknowledgement, and late events can predate the oldest page.
+  const items=rows.slice(0,limit).map(project)
+  const changes=since===null?undefined:rows.slice(limit).filter(m=>m.updatedSeq>since).map(project)
+  return {items,changes,seq:s.seq,nextCursor:rows.length>limit?Buffer.from(key(rows[limit-1])).toString('base64url'):null}
 }
 function runInfo(r:any,messages?:Record<string,any>){
   const {id,groupId,status,endReason,summary,startedAt,endedAt,steps}=r

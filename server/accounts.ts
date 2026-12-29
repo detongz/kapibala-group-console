@@ -17,16 +17,18 @@ export function change(s:any,a:any,to:string,delay=0){
     if(m.accountId!==a.id||m.deliveryStatus!=='queued')continue
     m.deliveryStatus='cancelled'; m.failCode='ACCOUNT_TERMINAL'
     emit(s,'message',{groupId:m.groupId,msgId:m.msgId,isOwn:true,clientMsgId:m.clientMsgId,deliveryStatus:m.deliveryStatus})
+    m.updatedSeq=s.seq
     for(const r of Object.values<any>(s.sequenceRuns))for(const step of r.steps)
       if(step.clientMsgId===m.clientMsgId){step.status='skipped';step.sentAt=new Date().toISOString()}
   }
   emit(s,'account_terminal',{accountId:a.id,status:to})
 }
+export const GATEWAY_TIMEOUT_MS=8500
 export async function gateway(path:string,body?:object){
   let r:Response
   try{
     r=await fetch(process.env.GATEWAY_URL+path,{method:body===undefined?'GET':'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(8500)})
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(GATEWAY_TIMEOUT_MS)})
   }catch{fail(503,'GATEWAY_UNAVAILABLE')}
   const data=await r.json().catch(()=>({})) as any
   if(!r.ok)fail(r.status,data.code??data.error?.code??(r.status===504?'NETWORK_TIMEOUT':'GATEWAY_ERROR'),{retryAfterSeconds:data.retryAfterSeconds??data.error?.retryAfterSeconds})

@@ -115,7 +115,7 @@ function start(s: any, group: any, batch: TriggerMessage[]) {
     protocolErrors: 0, elapsedMs: 0, startedAt: new Date().toISOString(), endedAt: null,
   }
   s.runs[run.id] = run
-  clocks.set(run.id, performance.now())
+  clocks.set(run.id, { at: performance.now(), elapsed: 0 })
   group.activeAgentRunId = run.id
   notify(s, run)
 }
@@ -151,12 +151,13 @@ function end(s: any, run: Run, status: Run['status'], reason: string, summary = 
 }
 
 // Only count time observed by this leader. Never bill the interval between processes.
-const clocks = new Map<string, number>()
+const clocks = new Map<string, { at: number, elapsed: number }>()
 function charge(run: Run) {
   const now = performance.now()
   const prev = clocks.get(run.id)
-  if (prev !== undefined) run.elapsedMs += now - prev
-  clocks.set(run.id, now)
+  // Keep the accumulated time if the previous write rolled back.
+  if (prev) run.elapsedMs = Math.max(run.elapsedMs, prev.elapsed) + now - prev.at
+  clocks.set(run.id, { at: now, elapsed: run.elapsedMs })
 }
 
 function stop(s: any, run: Run) {
@@ -525,7 +526,28 @@ async function advance(id: string) {
 }
 
 const active = new Set<string>()
+let checkpointing = false
+async function checkpointBusyRuns() {
+  if (checkpointing) return
+  const now = performance.now()
+  const due = [...active].filter(id => now - (clocks.get(id)?.at ?? now) >= 500)
+  if (!due.length) return
+  checkpointing = true
+  try {
+    // One short commit for all in-flight turns, audits and gateway waits.
+    // The owner of each step remains responsible for its result and deadline.
+    await tx(s => {
+      for (const id of due) {
+        const run = s.runs[id]
+        if (run?.status === 'running' && active.has(id)) charge(run)
+      }
+    })
+  } finally {
+    checkpointing = false
+  }
+}
 export async function tickAgents(): Promise<void> {
+  await checkpointBusyRuns()
   const ids = await read(s => (Object.values(s.runs) as Run[])
     .filter(run => run.status === 'running').map(run => run.id))
   await Promise.all(ids.map(async id => {

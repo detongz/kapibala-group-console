@@ -219,6 +219,48 @@ test('a persisted exhausted clock is enforced on restart', async (t) => {
   assert.equal(f.calls['turn'], undefined)
 })
 
+for (const phase of ['turn', 'audit']) {
+  test('checkpoint a slow ' + phase + ' across a crash without charging downtime', async t => {
+    let now = 0
+    t.mock.method(performance, 'now', () => now)
+    const f = await fixture(t)
+    f.run().elapsedMs = 47_000
+    const original = globalThis.fetch
+    // Discard the first leader while it is still waiting for the model.
+    let inFlight = false
+    t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+      if (!url.endsWith('/' + phase)) return original(url, options)
+      if (!inFlight) {
+        inFlight = true
+        return new Promise<Response>(() => {})
+      }
+      now += 5000
+      return original(url, options)
+    })
+    f.tool('send_message', { text: 'no late send', idempotency_key: 'one' })
+    void f.tick()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(inFlight)
+    for (let i = 0; i < 20; i++) {
+      now += 500
+      await f.tick()
+    }
+    const id = f.run().id
+    now += 3_600_000
+    await f.restart()
+    f.tool('finish', { summary: 'too late' })
+    await f.tick()
+    assert.equal(f.run().id, id)
+    assert.equal(f.run().elapsedMs, 62_000)
+    assert.equal(f.run().endReason, 'wall_clock')
+    assert.equal(f.sent(), 0)
+    if (phase === 'audit') {
+      assert.equal(f.run().steps.length, 1)
+      assert.equal(f.run().steps[0].auditAttempts, 2)
+    }
+  })
+}
+
 test('four required tools, same run, capped history and explicit finish receipt', async (t) => {
   const f = await fixture(t)
   for (let i = 2; i <= 52; i++) f.message(i)

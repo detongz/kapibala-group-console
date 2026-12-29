@@ -24,7 +24,6 @@ export async function startRuntime(){
     await tx(s=>{
       resumeSequences(s)
       for(const a of Object.values<any>(s.accounts))delete a.pending
-      for(const m of Object.values<any>(s.messages))if(m.deliveryStatus==='unknown')m.queryAfter=Date.now()+2100
     })
     if(stopped)return
     const wakeMedia=startMedia(ctrl.signal)

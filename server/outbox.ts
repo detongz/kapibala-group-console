@@ -1,10 +1,18 @@
 import {randomUUID} from 'node:crypto'
 import {read,tx,emit,fail} from './store.ts'
-import {gateway,change,terminal} from './accounts.ts'
+import {gateway,change,terminal,GATEWAY_TIMEOUT_MS} from './accounts.ts'
+
+const SETTLE_MS=2050
+// No observed 504: assume the gateway decides within the configured request
+// budget from dispatch, then allow the full visibility window (see README).
+function uncertainUntil(dispatchAt:number){
+  return dispatchAt+GATEWAY_TIMEOUT_MS+SETTLE_MS
+}
 
 export const iso=(value:any=Date.now())=>new Date(value).toISOString()
 export function notify(s:any,m:any){
   emit(s,'message',{groupId:m.groupId,msgId:m.msgId,isOwn:m.isOwn,clientMsgId:m.clientMsgId,deliveryStatus:m.deliveryStatus})
+  m.updatedSeq=s.seq
 }
 export function enqueue(s:any,groupId:string,accountId:string,text:string){
   const g=s.groups[groupId],a=s.accounts[accountId]
@@ -55,14 +63,20 @@ async function deliver(id:string){
       if(a.status!=='online'){failed(s,m,terminal(a.status)?'ACCOUNT_TERMINAL':'ACCOUNT_OFFLINE');return}
       // Persist the intent before making the non-idempotent HTTP call.
       m.dispatchAt=Date.now();m.deliveryStatus='unknown';m.attempts++
-      m.queryAfter=Date.now()+2300
+      m.queryAfter=m.dispatchAt+SETTLE_MS
+      m.retryNotBefore=uncertainUntil(m.dispatchAt)
       return {path,send:true,m}
     }
-    if(m.deliveryStatus==='unknown'&&m.queryAfter<=Date.now())return {path,send:false,m}
+    if(m.deliveryStatus==='unknown'&&m.queryAfter<=Date.now()){
+      // Pending rows written by earlier versions did not store this fence.
+      m.retryNotBefore??=uncertainUntil(m.dispatchAt??Date.now())
+      return {path,send:false,m}
+    }
   })
   if(!task)return
   const {path,send,m}=task
   if(!send){
+    const queryStarted=Date.now()
     try{
       const receipt=await gateway(path+'/messages/by-client-id/'+encodeURIComponent(id))
       await tx(s=>markSent(s,s.messages[id],receipt))
@@ -70,7 +84,7 @@ async function deliver(id:string){
       await tx(s=>{
         const row=s.messages[id]
         if(row.deliveryStatus!=='unknown')return
-        if(e.status!==404){row.queryAfter=Date.now()+400;return}
+        if(e.status!==404||queryStarted<row.retryNotBefore){row.queryAfter=Date.now()+400;return}
         if(s.groups[row.groupId]?.status!=='active')failed(s,row,'GROUP_UNREACHABLE')
         else if(terminal(s.accounts[row.accountId]?.status))failed(s,row,'ACCOUNT_TERMINAL')
         else if(row.attempts<2){row.deliveryStatus='queued';notify(s,row)}
@@ -96,7 +110,8 @@ async function deliver(id:string){
         row.deliveryStatus='queued';row.attempts--
         if(a.status==='online')change(s,a,'rate_limited',Math.max(1,Number(e.extra?.retryAfterSeconds)||1))
       }else if(!e.status||e.status>=500){
-        row.queryAfter=Date.now()+2050
+        row.queryAfter=Date.now()+SETTLE_MS
+        if(e.status===504)row.retryNotBefore=row.queryAfter
       }else{failed(s,row,e.code);return}
       notify(s,row)
     })

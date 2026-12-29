@@ -307,15 +307,17 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
           ;(window as any).qaWS.close()
         })
         await sleep(240)
-        await send('qa-offline-replay')
-        await until(list, (ms) =>
-          ms.some((m) => m.text === 'qa-offline-replay' && m.deliveryStatus === 'sent'),
-        )
+        await call(g, { agentEnabled: false }, 'PATCH')
+        const batch = Array.from({ length: 51 }, (_, i) => 'qa-offline-replay-' + i)
+        for (const text of batch.slice(0, -1)) await call(g + '/simulate', { text })
+        await stage(await send(batch.at(-1)!), 'sent')
+        const snapshot = async () => (await call(g + '/messages?limit=200')).items as any[]
+        await until(snapshot, ms => ms.filter(m => batch.includes(m.text)).length === batch.length)
         assert.equal(await q('.grp-msg-bubble').filter({ hasText: 'qa-offline-replay' }).count(), 0)
         const begin = Date.now()
         await p.context().setOffline(false)
         const msg = q('.grp-msg-bubble').filter({ hasText: 'qa-offline-replay' })
-        await msg.first().waitFor({ timeout: 3000 })
+        await msg.nth(batch.length - 1).waitFor({ timeout: 3000 })
         const elapsed = Date.now() - begin
         assert(elapsed <= 3000)
         assert(await p.evaluate(() => (window as any).qaAuthed))
@@ -323,7 +325,32 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         assert(nextSeq > lastSeq)
         console.log('browser: replay ms', elapsed, 'seq', lastSeq, nextSeq)
         await sleep(700)
-        assert.equal(await msg.count(), 1)
+        assert.deepEqual((await msg.allTextContents()).sort(), [...batch].sort())
+        // Reload with a real history cursor. Hold the older page until a live
+        // arrival has rendered, then verify the two updates merged exactly once.
+        await p.reload()
+        await click('群组')
+        await q('.grp-msg-bubble').nth(49).waitFor()
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        const requested = p.waitForRequest('**/messages?before=*')
+        await p.route('**/messages?before=*', async route => {
+          const response = await route.fetch()
+          await held
+          await route.fulfill({ response })
+        }, { times: 1 })
+        await click('加载更早消息')
+        try {
+          await requested
+          await call(g + '/simulate', { text: 'qa-live-during-page' })
+          await q('.grp-msg-bubble').filter({ hasText: 'qa-live-during-page' }).waitFor()
+        } finally {
+          release()
+        }
+        await msg.nth(batch.length - 1).waitFor()
+        assert.deepEqual((await msg.allTextContents()).sort(), [...batch].sort())
+        assert.equal(await q('.grp-msg-bubble').filter({ hasText: 'qa-live-during-page' }).count(), 1)
+        console.log('browser: all 51 replayed once, concurrent history + live arrival OK')
         await click('退出登录')
         await signin('admin')
         await click('群组')

@@ -612,7 +612,7 @@ export default function Groups(props: Props) {
     [detailError, setDetailError] = useState('')
   const [runs, setRuns] = useState<Run[]>([]),
     [messages, setMessages] = useState<Msg[]>([])
-  const initialized = useRef(false)
+  const timelineSeq = useRef<number | undefined>(undefined)
   const submittingRef = useRef(false)
   const olderBusyRef = useRef(false)
   const unmountedRef = useRef(false)
@@ -700,7 +700,7 @@ export default function Groups(props: Props) {
     }
   }, [version, api])
   useLayoutEffect(() => {
-    initialized.current = false
+    timelineSeq.current = undefined
     olderBusyRef.current = false
     setMessages([])
     setRuns([])
@@ -716,18 +716,20 @@ export default function Groups(props: Props) {
     if (!id) return
     const targetId = id
     let live = true
-    Promise.all([api(base + '/messages'), api(base + '/agent-runs')])
+    const since = timelineSeq.current
+    const query = since === undefined ? '' : '?sinceSeq=' + since
+    Promise.all([api(base + '/messages' + query), api(base + '/agent-runs')])
       .then(([page, history]) => {
         if (!live || selectedRef.current !== targetId) return
         const el = chat.current
         if (!el || el.scrollHeight - el.scrollTop - el.clientHeight < 80) scroll.current = 0
         setMessages((old) => {
-          return mergeTimeline([...old, ...page.items]).sort(order)
+          return mergeTimeline([...old, ...page.items, ...(page.changes ?? [])]).sort(order)
         })
-        if (!initialized.current) {
-          mark(page.nextCursor || '')
-          initialized.current = !!page.items.length
-        }
+        // A history request may still be in flight. Only the first snapshot
+        // establishes its cursor; only successful live reads advance the seq.
+        if (since === undefined) mark(page.nextCursor || '')
+        timelineSeq.current = page.seq
         setRuns(history)
       })
       .catch((e) => {
@@ -792,7 +794,6 @@ export default function Groups(props: Props) {
       if (unmountedRef.current || selectedRef.current !== targetId) return
       const el = chat.current
       if (el) scroll.current = el.scrollHeight - el.scrollTop
-      initialized.current = true
       setMessages((old) =>
         mergeTimeline([...page.items, ...old]).sort(order),
       )
