@@ -295,7 +295,7 @@ function recordTurn(s: any, run: Run, response: ResponseData) {
       code +
       ': ' +
       (code === 'TURN_TIMEOUT'
-        ? 'Turn timed out.'
+        ? 'Turn timed out. Retry with a shorter, more concise response or tool call.'
         : code === 'DUPLICATE_TOOL_USE_ID'
           ? 'Use a new tool ID.'
           : response.status && !ok(response)

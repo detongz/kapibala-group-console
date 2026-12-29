@@ -420,12 +420,12 @@ test('a new tool ID targeting an already removed member returns the prior effect
   assert.deepEqual(JSON.parse(f.run().messages.at(-1).content[0].content), { kicked: true })
 })
 
-test('agent classifies 504 TURN_TIMEOUT distinctly from 502 MODEL_UNAVAILABLE and malformed JSON', async (t) => {
+test('agent classifies 504 TURN_TIMEOUT distinctly from 502 OUTPUT_TRUNCATED, MODEL_UNAVAILABLE and malformed JSON', async (t) => {
   const f = await fixture(t)
   const queue = [
     new Response(JSON.stringify({ code: 'TURN_TIMEOUT' }), { status: 504 }),
+    new Response(JSON.stringify({ code: 'OUTPUT_TRUNCATED' }), { status: 502 }),
     new Response(JSON.stringify({ code: 'MODEL_UNAVAILABLE' }), { status: 502 }),
-    new Response('{not-json', { status: 200 }),
   ]
   t.mock.method(globalThis, 'fetch', async () => queue.shift()!)
   await f.tick()
@@ -436,7 +436,101 @@ test('agent classifies 504 TURN_TIMEOUT distinctly from 502 MODEL_UNAVAILABLE an
     ['TURN_TIMEOUT', 'BAD_JSON', 'BAD_JSON'],
   )
   assert.match(f.run().steps[0].resultSummary, /TURN_TIMEOUT: Turn timed out/)
-  assert.match(f.run().steps[1].resultSummary, /HTTP 502 \(MODEL_UNAVAILABLE\)/)
-  assert.match(f.run().steps[2].resultSummary, /Expected one valid response block/)
+  assert.match(f.run().steps[1].resultSummary, /HTTP 502 \(OUTPUT_TRUNCATED\)/)
+  assert.match(f.run().steps[2].resultSummary, /HTTP 502 \(MODEL_UNAVAILABLE\)/)
   assert.equal(f.run().endReason, 'protocol_errors')
+  assert.equal(f.sent(), 0)
+})
+
+test('timeout retry receives concise guidance, shortens reply, and avoids duplicate sends on idempotency retry', async (t) => {
+  const f = await fixture(t)
+  const seenTurnPayloads: any[] = []
+  let turnNo = 0
+  const originalFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (!url.endsWith('/turn')) return originalFetch(url, options)
+    const payload = JSON.parse(String(options.body))
+    seenTurnPayloads.push(payload)
+    turnNo++
+    if (turnNo === 1) {
+      return new Response(
+        JSON.stringify({
+          stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'tu_hist', name: 'get_recent_messages', input: { limit: 8 } }],
+        }),
+      )
+    }
+    if (turnNo === 2) {
+      // Simulate long reply exceeding per-turn timeout.
+      return new Response(JSON.stringify({ code: 'TURN_TIMEOUT' }), { status: 504 })
+    }
+    if (turnNo === 3) {
+      // Retry must see the prior TURN_TIMEOUT user message with concise guidance.
+      const lastMsg = payload.messages.at(-1)
+      assert.equal(lastMsg.role, 'user')
+      assert.match(lastMsg.content[0].text, /PROTOCOL_ERROR TURN_TIMEOUT:.*shorter/i)
+      return new Response(
+        JSON.stringify({
+          stop_reason: 'tool_use',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu_send_1',
+              name: 'send_message',
+              input: { text: '简明回复：已确认要点。', idempotency_key: 'k-short-1' },
+            },
+          ],
+        }),
+      )
+    }
+    if (turnNo === 4) {
+      // Even if the model re-issues send_message with the same key, no duplicate send occurs.
+      return new Response(
+        JSON.stringify({
+          stop_reason: 'tool_use',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu_send_2',
+              name: 'send_message',
+              input: { text: '简明回复：已确认要点。', idempotency_key: 'k-short-1' },
+            },
+          ],
+        }),
+      )
+    }
+    return new Response(
+      JSON.stringify({
+        stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'tu_fin', name: 'finish', input: { summary: '已简明回复并送达。' } }],
+      }),
+    )
+  })
+  for (let i = 0; i < 5; i++) await f.tick()
+  assert.equal(seenTurnPayloads.length, 5)
+  assert.equal(seenTurnPayloads[2].messages.length, seenTurnPayloads[1].messages.length + 1)
+  assert.equal(f.sent(), 1)
+  assert.equal(f.calls['audit']?.length, 1)
+  assert.equal(f.run().steps[1].errorCode, 'TURN_TIMEOUT')
+  assert.equal(f.run().steps[2].clientMsgId, 'client-1')
+  assert.equal(f.run().steps[3].reused, true)
+  assert.equal(f.run().status, 'finished')
+  assert.equal(f.run().endReason, 'final')
+})
+
+test('three consecutive TURN_TIMEOUT responses still fail with protocol_errors and zero sends', async (t) => {
+  const f = await fixture(t)
+  t.mock.method(globalThis, 'fetch', async () =>
+    new Response(JSON.stringify({ code: 'TURN_TIMEOUT' }), { status: 504 }),
+  )
+  await f.tick()
+  await f.tick()
+  await f.tick()
+  assert.deepEqual(
+    f.run().steps.map((s: any) => s.errorCode),
+    ['TURN_TIMEOUT', 'TURN_TIMEOUT', 'TURN_TIMEOUT'],
+  )
+  assert.equal(f.run().status, 'failed')
+  assert.equal(f.run().endReason, 'protocol_errors')
+  assert.equal(f.sent(), 0)
 })

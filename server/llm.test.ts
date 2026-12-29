@@ -167,9 +167,87 @@ test('Anthropic Messages preserves tool IDs and returns one decision through a p
   assert.equal(received.length, 1)
   assert.deepEqual(await turn(history(use.id)), { stop_reason: 'end_turn', content: [text('One\nTwo')] })
   assert.deepEqual(received[1].body.messages, history(use.id))
-  for (const scenario of ['multiple calls', 'truncation', 'upstream 503'])
-    assert.deepEqual(await turn([first], 502), { code: 'MODEL_UNAVAILABLE' }, scenario)
+  assert.deepEqual(await turn([first], 502), { code: 'MODEL_UNAVAILABLE' }, 'multiple calls')
+  assert.deepEqual(await turn([first], 502), { code: 'OUTPUT_TRUNCATED' }, 'truncation')
+  assert.deepEqual(await turn([first], 502), { code: 'MODEL_UNAVAILABLE' }, 'upstream 503')
   assert.equal(received.length, 5)
+})
+
+test('Anthropic history merges consecutive user timeout errors into alternating turns', () => {
+  const use = { type: 'tool_use', name: 'get_recent_messages', id: 'tu_1', input: { limit: 8 } }
+  const out = history(
+    [
+      first,
+      { role: 'assistant', content: [use] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: '{"messages":[]}' }] },
+      { role: 'user', content: [{ type: 'text', text: 'PROTOCOL_ERROR TURN_TIMEOUT: Turn timed out.' }] },
+    ],
+    false,
+    true,
+  )
+  assert.deepEqual(
+    out.map((m) => m.role),
+    ['user', 'assistant', 'user'],
+  )
+  assert.deepEqual(
+    out[2].content.map((b: any) => b.type),
+    ['tool_result', 'text'],
+  )
+  assert.match(out[2].content[1].text, /TURN_TIMEOUT/)
+})
+
+test('distinguishes body-read timeout, upstream 504, and OpenAI length truncation', async (t) => {
+  const timers: NodeJS.Timeout[] = []
+  let mode: 'body-timeout' | 'upstream-504' | 'openai-truncated' = 'body-timeout'
+  const provider = createServer((_req, res) => {
+    if (mode === 'body-timeout') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.write('{"choices":')
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) res.end('[{"message":{"content":"late"}}]}')
+      }, 300)
+      timers.push(timer)
+      return
+    }
+    if (mode === 'upstream-504') {
+      res.writeHead(504, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'gateway timeout' }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: 'half answer' } }] }))
+  })
+  provider.listen(0, '127.0.0.1')
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer)
+    provider.close()
+  })
+  await once(provider, 'listening')
+  const addr = (s: any) => 'http://127.0.0.1:' + s.address().port
+  const server = service({ base: addr(provider), key: 'test-only', model: 'fixture', timeoutMs: 40 })
+  server.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const call = () =>
+    fetch(addr(server) + '/agent/turn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId: 'fault-check', tools, messages: [first] }),
+    })
+
+  const r1 = await call()
+  assert.equal(r1.status, 504)
+  assert.deepEqual(await r1.json(), { code: 'TURN_TIMEOUT' })
+
+  mode = 'upstream-504'
+  const r2 = await call()
+  assert.equal(r2.status, 504)
+  assert.deepEqual(await r2.json(), { code: 'TURN_TIMEOUT' })
+
+  mode = 'openai-truncated'
+  const r3 = await call()
+  assert.equal(r3.status, 502)
+  assert.deepEqual(await r3.json(), { code: 'OUTPUT_TRUNCATED' })
 })
 
 test('upstream model timeout returns 504 TURN_TIMEOUT instead of 502 MODEL_UNAVAILABLE', async (t) => {
@@ -198,4 +276,107 @@ test('upstream model timeout returns 504 TURN_TIMEOUT instead of 502 MODEL_UNAVA
   })
   assert.equal(res.status, 504)
   assert.deepEqual(await res.json(), { code: 'TURN_TIMEOUT' })
+})
+
+test('Anthropic service forwards timeout feedback in merged user turn and returns shorter send_message', async (t) => {
+  const timers: NodeJS.Timeout[] = []
+  const seen: any[] = []
+  const provider = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    seen.push(body)
+    const lastUser = body.messages.at(-1)
+    const hasTimeoutHint =
+      Array.isArray(lastUser?.content) &&
+      lastUser.content.some((b: any) => b.type === 'text' && /TURN_TIMEOUT/.test(b.text))
+    if (!hasTimeoutHint) {
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) res.end(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'late' }] }))
+      }, 300)
+      timers.push(timer)
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        stop_reason: 'tool_use',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu_short',
+            name: 'send_message',
+            input: { text: '简短结论：已收到需求。', idempotency_key: 'k-concise-1' },
+          },
+        ],
+      }),
+    )
+  })
+  provider.listen(0, '127.0.0.1')
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer)
+    provider.close()
+  })
+  await once(provider, 'listening')
+  const addr = (s: any) => 'http://127.0.0.1:' + s.address().port
+  const server = service({
+    provider: 'anthropic',
+    base: addr(provider),
+    key: randomUUID(),
+    model: 'fixture',
+    timeoutMs: 40,
+  })
+  server.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+
+  const baseMessages = [
+    first,
+    {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: 'tu_hist', name: 'get_recent_messages', input: { limit: 8 } }],
+    },
+    {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'tu_hist', content: '{"messages":[]}' }],
+    },
+  ]
+
+  const timedOutRes = await fetch(addr(server) + '/agent/turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId: 'concise-retry', tools, messages: baseMessages }),
+  })
+  assert.equal(timedOutRes.status, 504)
+  assert.deepEqual(await timedOutRes.json(), { code: 'TURN_TIMEOUT' })
+
+  const retryRes = await fetch(addr(server) + '/agent/turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      runId: 'concise-retry',
+      tools,
+      messages: [
+        ...baseMessages,
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: 'PROTOCOL_ERROR TURN_TIMEOUT: Turn timed out. Retry with a shorter, more concise response or tool call.',
+            },
+          ],
+        },
+      ],
+    }),
+  })
+  assert.equal(retryRes.status, 200)
+  const retryData: any = await retryRes.json()
+  assert.equal(retryData.content[0].name, 'send_message')
+  assert.equal(retryData.content[0].input.idempotency_key, 'k-concise-1')
+  assert.deepEqual(
+    seen[1].messages.map((m: any) => m.role),
+    ['user', 'assistant', 'user'],
+  )
+  assert.match(seen[1].system, /timed out, shorten your reply/i)
 })
