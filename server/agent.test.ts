@@ -419,3 +419,24 @@ test('a new tool ID targeting an already removed member returns the prior effect
   assert.equal(f.run().steps[1].executionState, 'completed')
   assert.deepEqual(JSON.parse(f.run().messages.at(-1).content[0].content), { kicked: true })
 })
+
+test('agent classifies 504 TURN_TIMEOUT distinctly from 502 MODEL_UNAVAILABLE and malformed JSON', async (t) => {
+  const f = await fixture(t)
+  const queue = [
+    new Response(JSON.stringify({ code: 'TURN_TIMEOUT' }), { status: 504 }),
+    new Response(JSON.stringify({ code: 'MODEL_UNAVAILABLE' }), { status: 502 }),
+    new Response('{not-json', { status: 200 }),
+  ]
+  t.mock.method(globalThis, 'fetch', async () => queue.shift()!)
+  await f.tick()
+  await f.tick()
+  await f.tick()
+  assert.deepEqual(
+    f.run().steps.map((s: any) => s.errorCode),
+    ['TURN_TIMEOUT', 'BAD_JSON', 'BAD_JSON'],
+  )
+  assert.match(f.run().steps[0].resultSummary, /TURN_TIMEOUT: Turn timed out/)
+  assert.match(f.run().steps[1].resultSummary, /HTTP 502 \(MODEL_UNAVAILABLE\)/)
+  assert.match(f.run().steps[2].resultSummary, /Expected one valid response block/)
+  assert.equal(f.run().endReason, 'protocol_errors')
+})

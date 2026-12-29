@@ -8,6 +8,7 @@ type Config = {
   model: string
   key: string
   optInOnly?: boolean
+  timeoutMs?: number
 }
 
 export function modelConfig(env = process.env): Config {
@@ -198,25 +199,33 @@ export async function turn(body: any, cfg: Config) {
     headers.set('x-api-key', cfg.key)
     headers.set('anthropic-version', '2023-06-01')
   } else headers.set('Authorization', 'Bearer ' + cfg.key)
-  const r = await fetch(url, {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(11500),
-    headers,
-    body: JSON.stringify({
-      model: cfg.model,
-      messages,
-      ...(anthropic ? {
-        system: prompt,
-        tools: tools.map(({ function: f }) => ({
-          name: f.name, description: f.description, input_schema: f.parameters,
-        })),
-        tool_choice: { type: 'auto', disable_parallel_tool_use: true },
-      } : { tools, tool_choice: 'auto' }),
-      stream: false,
-      max_tokens: anthropic ? 4096 : 600,
-    }),
-  })
+  const signal = AbortSignal.timeout(cfg.timeoutMs ?? 11500)
+  let r: Response
+  try {
+    r = await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers,
+      body: JSON.stringify({
+        model: cfg.model,
+        messages,
+        ...(anthropic ? {
+          system: prompt,
+          tools: tools.map(({ function: f }) => ({
+            name: f.name, description: f.description, input_schema: f.parameters,
+          })),
+          tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+        } : { tools, tool_choice: 'auto' }),
+        stream: false,
+        max_tokens: anthropic ? 4096 : 600,
+      }),
+    })
+  } catch (err: any) {
+    if (signal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError')
+      throw Object.assign(new Error('TURN_TIMEOUT'), { timedOut: true })
+    throw err
+  }
   if (!r.ok) throw Error('Provider failure')
   const data: any = await r.json()
   return anthropic ? translateAnthropic(data) : translate(data.choices?.[0]?.message)
@@ -252,6 +261,7 @@ export function service(cfg: Config) {
       return reply(200, await turn(body, cfg))
     } catch (err: any) {
       if (err?.validation) return reply(400, { code: err.message })
+      if (err?.timedOut) return reply(504, { code: 'TURN_TIMEOUT' })
       return reply(502, { code: 'MODEL_UNAVAILABLE' })
     }
   })

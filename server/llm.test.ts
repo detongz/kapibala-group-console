@@ -171,3 +171,31 @@ test('Anthropic Messages preserves tool IDs and returns one decision through a p
     assert.deepEqual(await turn([first], 502), { code: 'MODEL_UNAVAILABLE' }, scenario)
   assert.equal(received.length, 5)
 })
+
+test('upstream model timeout returns 504 TURN_TIMEOUT instead of 502 MODEL_UNAVAILABLE', async (t) => {
+  const timers: NodeJS.Timeout[] = []
+  const provider = createServer((_req, res) => {
+    const timer = setTimeout(() => {
+      if (!res.writableEnded) res.end(JSON.stringify({ choices: [{ message: { content: 'too late' } }] }))
+    }, 300)
+    timers.push(timer)
+  })
+  provider.listen(0, '127.0.0.1')
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer)
+    provider.close()
+  })
+  await once(provider, 'listening')
+  const addr = (s: any) => 'http://127.0.0.1:' + s.address().port
+  const server = service({ base: addr(provider), key: 'test-only', model: 'fixture', timeoutMs: 40 })
+  server.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const res = await fetch(addr(server) + '/agent/turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId: 'slow-long-task', tools, messages: [first] }),
+  })
+  assert.equal(res.status, 504)
+  assert.deepEqual(await res.json(), { code: 'TURN_TIMEOUT' })
+})

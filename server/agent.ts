@@ -290,11 +290,22 @@ function recordTurn(s: any, run: Run, response: ResponseData) {
     step.isError = true
     step.errorCode = code
     step.name = step.toolUseId = step.input = null
-    step.resultSummary = 'PROTOCOL_ERROR ' + code + ': ' + (code==='TURN_TIMEOUT'?'Turn timed out.':code==='DUPLICATE_TOOL_USE_ID'?'Use a new tool ID.':'Expected one valid response block.')
+    step.resultSummary =
+      'PROTOCOL_ERROR ' +
+      code +
+      ': ' +
+      (code === 'TURN_TIMEOUT'
+        ? 'Turn timed out.'
+        : code === 'DUPLICATE_TOOL_USE_ID'
+          ? 'Use a new tool ID.'
+          : response.status && !ok(response)
+            ? `Agent service returned HTTP ${response.status}${typeof response.data?.code === 'string' ? ' (' + response.data.code + ')' : ''}.`
+            : 'Expected one valid response block.')
     run.steps.push(step)
     run.messages.push(userText(step.resultSummary))
   }
-  if (response.timedOut) return protocol('TURN_TIMEOUT')
+  if (response.timedOut || response.status === 504 || response.data?.code === 'TURN_TIMEOUT')
+    return protocol('TURN_TIMEOUT')
   if (!ok(response) || !block) return protocol('BAD_JSON')
   if (data.stop_reason === 'end_turn' && block.type === 'text' && typeof block.text === 'string') {
     step.kind = 'final'
