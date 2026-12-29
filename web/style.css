@@ -96,3 +96,32 @@
 .guard-widget { width: 100%; min-height: 65px; }
 .guard-card .guard-retry { color: #a23b35; }
 .guard-passed { color: #237253; background: #effaf5; border-color: #caeadb; }
+
+.signin-replay {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.signin-replay .signin-replay-btn {
+  margin-top: 0;
+  width: 100%;
+  background: var(--brand-tint);
+  border: 1px solid var(--brand-border);
+  color: var(--brand);
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 10px 14px;
+}
+.signin-replay .signin-replay-btn:hover {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+}
+.signin-replay small {
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}

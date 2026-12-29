@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
 import Groups, { Icon } from './Groups.tsx'
+import TimeoutReplay from './TimeoutReplay.tsx'
 import { config, loadConfig, useLoginGuard } from './BotGuard.tsx'
 
 let token = sessionStorage.getItem('token') || ''
@@ -51,6 +52,7 @@ function App() {
   const [user, setUser] = useState(username),
     [name, setName] = useState('admin'),
     [password, setPassword] = useState('')
+  const [replayOpen, setReplayOpen] = useState(() => location.hash === '#timeout-replay')
   const [connected, connectedTo] = useState(false),
     [accounts, setAccounts] = useState<any[]>([])
   const [error, setError] = useState(''),
@@ -58,6 +60,19 @@ function App() {
     [version, update] = useState(0)
   const viewer = user === 'viewer'
   const guard = useLoginGuard()
+  useEffect(() => {
+    const onHash = () => setReplayOpen(location.hash === '#timeout-replay')
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  function openStandaloneReplay() {
+    if (location.hash !== '#timeout-replay') history.replaceState(null, '', '#timeout-replay')
+    setReplayOpen(true)
+  }
+  function closeStandaloneReplay() {
+    if (location.hash === '#timeout-replay') history.replaceState(null, '', location.pathname + location.search)
+    setReplayOpen(false)
+  }
   useEffect(() => {
     if (!user) return
     let live = true
@@ -153,6 +168,8 @@ function App() {
       update((x) => x + 1)
     }
   }
+  if (!user && replayOpen)
+    return <TimeoutReplay standalone onBack={closeStandaloneReplay} backLabel="返回登录" />
   if (!user)
     return (
       <main className="signin">
@@ -190,6 +207,13 @@ function App() {
               {busy ? '正在登录…' : '登录'}
             </button>
           </form>
+          <div className="signin-replay">
+            <button type="button" className="btn signin-replay-btn" onClick={openStandaloneReplay}>
+              <Icon name="replay" size={16} />
+              查看超时重试实测时间线
+            </button>
+            <small>810bd8a 模拟网关 39 条脱敏回放 · 离线静态展示，无网络与写库副作用</small>
+          </div>
           {config.accessKeyMode ? <aside>请输入邀请邮件中的访问密钥。请勿转发或在群聊中粘贴密钥。</aside> : <aside>
             本机演示 · 模拟消息网关
             <br />
@@ -238,7 +262,43 @@ function App() {
   )
 }
 const root = createRoot(document.getElementById('root')!)
-void loadConfig().then(() => root.render(<App />)).catch(() => {
-  root.render(<main className="signin"><section>{mark}<p>无法读取登录配置，请检查服务连接。</p>
-    <button className="btn primary" onClick={() => location.reload()}>重试</button></section></main>)
-})
+function mountApp() {
+  void loadConfig()
+    .then(() => root.render(<App />))
+    .catch(() => {
+      root.render(
+        <main className="signin">
+          <section>
+            {mark}
+            <p>无法读取登录配置，请检查服务连接。</p>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button className="btn primary" onClick={() => location.reload()}>
+                重试
+              </button>
+              <button className="btn" onClick={mountStandaloneReplay}>
+                查看离线超时重试时间线
+              </button>
+            </div>
+          </section>
+        </main>,
+      )
+    })
+}
+function mountStandaloneReplay() {
+  if (location.hash !== '#timeout-replay') history.replaceState(null, '', '#timeout-replay')
+  root.render(
+    <TimeoutReplay
+      standalone
+      onBack={() => {
+        history.replaceState(null, '', location.pathname + location.search)
+        mountApp()
+      }}
+      backLabel="返回登录"
+    />,
+  )
+}
+if (location.hash === '#timeout-replay' && !username) {
+  mountStandaloneReplay()
+} else {
+  mountApp()
+}

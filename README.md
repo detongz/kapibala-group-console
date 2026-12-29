@@ -1,10 +1,10 @@
 # 多账号群组消息工作台
 
-本地演示使用 Node.js 24、TypeScript、PostgreSQL 16、React 18 和 Vite。消息网关与 Agent 都是随项目运行的模拟服务。无需第三方账号或模型密钥。开发协作使用了 Codex 和 AntiGravity。
+本地演示项目基于 Node.js 24、TypeScript、PostgreSQL 16、React 18 和 Vite。消息网关与 Agent 默认使用随项目启动的本机模拟服务，无需第三方账号或在线模型密钥。开发协作使用了 Codex 和 AntiGravity。
 
-## 启动
+## 启动与入口
 
-先运行 PostgreSQL，使用能创建数据库的本机用户。以下命令适用于 macOS 或 Linux。在项目根目录执行，数据库只需创建一次。
+先启动 PostgreSQL，并使用有权创建数据库的本机用户。以下命令适用于 macOS 或 Linux，在项目根目录执行（数据库只需创建一次）：
 
 ```sh
 node --version
@@ -15,126 +15,116 @@ npm run migrate
 npm run dev
 ```
 
-如需指定数据库连接，在当前终端设置 PGHOST、PGPORT、PGUSER 等连接参数，或在本地 .env 设置 DATABASE_URL。迁移可重复执行。维护独立数据库，切勿使用生产连接。新终端需重新设置同一组环境变量，或使用 .env。
+如需自定义连接参数，可在当前终端设置 `PGHOST`、`PGPORT`、`PGUSER` 或本地 `.env` 中的 `DATABASE_URL`。迁移脚本可重复执行；请始终使用独立开发/测试库，切勿连接生产数据库。
 
-浏览器打开 http://127.0.0.1:15555/ ，模拟服务默认占用 15556 端口。通过 PORT 和 MOCK_PORT 可调整。请仅限本机演示。演示用的管理员账号和密码均为 admin，只读账号和密码均为 viewer。不要公开部署这些账号。
+### 页面与服务入口
 
-## 受邀访问的公网演示
+| 入口 | 地址 / 触发方式 | 说明 |
+| --- | --- | --- |
+| 工作台首页 | `http://127.0.0.1:15555/`（`PORT` 可调） | 本机默认管理员 `admin / admin`，只读访客 `viewer / viewer`（切勿公开部署默认口令）。 |
+| 超时重试实测时间线（免登录直达） | `http://127.0.0.1:15555/#timeout-replay` 或登录页「查看超时重试实测时间线」 | 纯前端离线静态回放（来自基线 `810bd8a` 模拟网关实测的 39 条脱敏记录），不写库、不发信、不调模型、无外部跳转。 |
+| 工作台内时间线入口 | 登录后左侧导航「回放」或空群引导页按钮 | 管理员与只读访客均可打开，切走或卸载自动清理回放定时器。 |
+| 本机模拟网关 / Agent | `http://127.0.0.1:15556`（`MOCK_PORT` 可调） | `GATEWAY_URL` 或 `AGENT_URL` 未配置时由主进程自动拉起，状态存 `.local/mock.json`。 |
+| 独立模型适配服务（可选） | `npm run agent:llm`（默认 `127.0.0.1:15558`，`LLM_PORT` 可调） | 仅在需要接入外部模型时于独立终端启动，详见下文「独立模型服务」。 |
 
-本地评审保留上面的启动方式。公网演示请使用独立数据库和虚构数据，在服务进程中同时开启密钥登录与人机验证。密钥持有人具备管理员权限，能查看群消息、发言和操作群组。不要把密钥写入源码、命令历史、前端变量或日志。
+### 受邀公网演示开关
+
+公网评审请使用独立数据库和虚构数据，并通过进程环境变量开启访问密钥与登录人机验证，切勿将密钥写入源码、前端变量、命令历史或日志。任一防护开关启用时，后端直接托管 `dist/` 构建产物（修改前端后需重新 `npm run build` 并重启），并应仅通过 HTTPS 反向代理暴露回环端口且转发 `/ws`。
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `DISABLE_DEFAULT_AUTH=1` | 关闭两组默认账号密码，仅接受访问密钥。缺少密钥或使用默认密码作为密钥时拒绝启动。 |
-| `DEMO_ACCESS_KEY` | 通过部署环境注入独立的高强度随机密钥，也可用 `PUBLIC_ACCESS_KEY`。两者都设置时优先使用前者。轮换密钥并重启后旧会话失效。 |
-| `PUBLIC_BOT_GUARD=1` | 仅登录时进行一次人机验证，同时为全站业务 API 开启按 IP 限流。登录后不再弹出验证框。 |
-| `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY` | 均留空使用内置算术挑战，不需要第三方账号。同时设置则使用 Cloudflare Turnstile，服务端校验结果、主机名和操作标识。只设置其中一个时拒绝启动。 |
-| `SECURE_COOKIE=1` | 在 HTTPS 部署中为刷新凭据启用 Secure 属性。 |
-| `TRUST_PROXY=1` | 仅在同机可信反向代理覆盖写入 `X-Real-IP` 时启用。默认按连接来源地址限流，忽略转发头。 |
+| `DISABLE_DEFAULT_AUTH=1` | 关闭默认账号密码，仅允许访问密钥登录；缺少密钥或沿用默认密码时拒绝启动。 |
+| `DEMO_ACCESS_KEY` / `PUBLIC_ACCESS_KEY` | 进程注入的高强度随机密钥（前者优先）；轮换重启后旧会话失效。 |
+| `PUBLIC_BOT_GUARD=1` | 仅登录时做一次人机验证（`GET/POST /api/bot-guard/challenge`，HMAC 签名 90 秒一次性票据），并开启按 IP 限流（每分钟登录 10 / 挑战 120 / 写入 60 / 读取 900）。 |
+| `TURNSTILE_SITE_KEY`、`TURNSTILE_SECRET_KEY` | 均留空使用内置算术题；同时设置启用 Cloudflare Turnstile；只设其一时拒绝启动。 |
+| `SECURE_COOKIE=1`、`TRUST_PROXY=1` | HTTPS 下启用刷新 Cookie 的 `Secure` 属性；仅在同机可信代理覆写 `X-Real-IP` 时开启 `TRUST_PROXY=1`。 |
 
-在配置数据库并注入上述环境变量后执行 `npm ci`、`npm run migrate`、`npm run build`、`npm run dev`。任一防护开关开启时，后端直接提供 `dist/` 中的构建产物，修改前端后需重新构建并重启。只通过 HTTPS 反向代理公开工作台的回环监听端口，保留客户端的 Host 并转发 `/ws` 的 WebSocket 升级请求。不要对外暴露数据库、网关、独立模型服务或工程目录。使用 Turnstile 时需在服务商侧配置演示域名，并允许浏览器和服务端访问 `challenges.cloudflare.com`。
+## 系统架构与可靠性设计
 
-登录页通过 `GET /api/auth/config` 读取登录模式、验证开关及可公开的站点标识。访客输入访问密钥，完成一次「Are you a bot?」验证后登录。会话续期、退出、发消息、模拟来信、管理群组和定时序列均无需再次验证。外部来信可直接触发已开启的 Agent，各工具自动执行，仍遵守原有的权限、审核和群组策略。
+### 1. 模块与持久化
 
-内置方式通过 `GET /api/bot-guard/challenge` 取题，向同一路径 POST 题票和答案 `{ token, answer }` 换取一次性登录票据。题票与登录票据均采用 HMAC 签名，绑定来源 IP 和用途，有效期为 90 秒。每题只可作答一次。密钥登录时向 `POST /api/auth/login` 提交 `{ accessKey, botGuardToken }`，也可通过 `X-Bot-Guard-Token` 请求头传递票据。登录票据缺失、无效、过期或重复使用返回 `403 BOT_VERIFICATION_REQUIRED`。
+- **后端入口（`server/dev.ts`）**：校验数据库 schema 版本后拉起运行时，对外提供 `/api/*` REST 接口与 `/ws` 实时推送；访问令牌有效期 15 分钟，刷新凭据通过 HttpOnly Cookie 轮换，重放会吊销会话。
+- **PostgreSQL 持久化（`server/store.ts`）**：
+  - `console_state`：单行（`id = 1`）保存 `version` 与 `body` JSONB 快照，包含 `accounts`、`groups`、`jobs`、`messages`、`runs`、`sequences`、`sequenceRuns`、`seen`、`cursor` 与全局递增 `seq`。
+  - `console_events`：与状态变更在同一数据库事务内写入有序事件，支撑 WebSocket 按 `sinceSeq` 补齐，以及 `GET /api/groups/:id/messages?sinceSeq=...` 返回最新页外的变动行 `changes`（历史翻页沿用 `before`）。
+  - `console_sessions`：保存访问与刷新凭据哈希。
+  - `tx()` 使用 `SELECT body FROM console_state WHERE id=1 FOR UPDATE` 串行提交，并显式禁止事务回调返回 Promise——**所有网关、模型和审核网络 I/O 均在事务外执行**，避免网络等待长期持锁。
+- **主备选主（`server/runtime.ts`）**：通过 `pg_try_advisory_lock(555099, hashtext(current_schema()))` 选出单个主调度进程，按 150ms 周期推进 `tickAgents`、`tickOutbox`、`tickJobs`、`tickSequences`，并消费网关 SSE（断线重放按事件编号去重）。
 
-每个 IP 每分钟最多登录 10 次、挑战请求 120 次、其他写入 60 次、普通读取 900 次，超限返回 429。内置算术题只提供基础防刷，公开流量较大时建议启用 Turnstile。签名密钥、一次性记录和限流计数保存在单进程内存中，重启后尚未使用的登录票据失效，已有会话不受影响。多个实例需会话黏性及代理层统一限流。
+### 2. 三类编号的分工
 
-## 第一次试用
+系统严格区分三层标识（见 `server/agent.ts` 与 `server/outbox.ts`）：
 
-1. 管理员在「账号」连接三个服务号。切回「群组」建群，指定一位群主、两位成员，等待建群完成。
-2. 在聊天框选发言身份，发一条消息并观察回执。打开「自动回复」，点输入框上方的「客户提问」，输入虚构问题并点「模拟提问」，模拟服务会回复「收到」及原文。也可从「演示」选择异常场景，查看「运行记录」里的工具、入参、审核和结果。己方发言不会触发自动回复。
-3. 模拟服务默认读取最近消息，再回一条收到提示。模拟来信含 `[finish]` 时只结束并记录摘要，`[audit-block]` 可观察审核无结论后的人工接管，`[bad-json]` 可查看协议错误，`[late-504]` 可验证同键重试。仅在测试群使用 `[kick]`，该动作受群开关、角色与审核限制。
-4. 在当前群点「定时发送」创建序列。可在步骤文本中写 `{name}`。输入默认变量或分步值，预检后再确认启动。定时发送独立于自动回复。
-5. 退出后用 viewer 登录，查看同一批群组和记录。新安装的数据库没有预置聊天或模板。
+| 编号 | 所在位置 | 职责与边界 |
+| --- | --- | --- |
+| 模型工具调用号 `toolUseId` | `run.steps[].toolUseId`、`run.messages` | 配对单轮模型的 `tool_use` 与 `tool_result`，阻止同一 `run` 内重复使用同一调用号（`DUPLICATE_TOOL_USE_ID`）。 |
+| 业务幂等键 `idempotency_key` | `send_message` 入参、`run.sends[]` | 在**同一 `run` 内**将发送键映射到唯一 `clientMsgId`；若恢复后模型换用新 `toolUseId` 携带同一 `idempotency_key`，直接复用原 `clientMsgId`（标记 `reused: true`）而不重复入队。**跨不同 `run` 不会自动合并**。 |
+| 查件号 `clientMsgId`（及网关 `msgId`） | `console_state.body.messages[clientMsgId]`、`POST /send`、`GET /messages/by-client-id/:clientMsgId` | `enqueue()` 在联网前生成的 UUID，用于网关发信、超时后回查回执、补发沿用原号以及合并 SSE 回执与回显。网关确认落地后分配 `msgId`。 |
+
+### 3. 超时、崩溃接管与可信 404 条件
+
+- **发件箱先记账再联网（`server/outbox.ts`）**：
+  - 每次发信前先在事务内将状态改为 `unknown`、`attempts++`，并持久化 `dispatchAt`、`queryAfter = dispatchAt + 2050ms`、`retryNotBefore = dispatchAt + GATEWAY_TIMEOUT_MS(8500ms) + 2050ms`（即 `+10550ms`）。
+  - 若请求发出后进程崩溃未收到响应，接管进程读库发现 `unknown`，满 `queryAfter` 后可提前查到已落地的 200 回执；但在 `retryNotBefore` 之前不会把 404 当作补发依据。
+  - 若明确收到 HTTP `504`，说明客户端已结束本次等待，将 `queryAfter` 与 `retryNotBefore` 同步设为 `now + 2050ms`（对应实测时间线场景 A 的 2169ms 与场景 B 的 2151ms）。
+  - **可信 404 条件**：仅当 **查询实际发起时间 `queryStarted >= retryNotBefore`** 且网关明确返回 **`HTTP 404`**，同时群仍为 `active`、账号未进入终态，才允许将原 `clientMsgId` 重新置回 `queued` 补发；HTTP `202` 仅记为 `accepted`（已受理），仍需等待后续 `SSE message_sent` 或回查确认 `sent`。
+- **Agent 与工具接管（`server/agent.ts`）**：
+  - 每轮决策、待处理状态 `pending`、发送映射 `sends` 均持久化在 `console_state.body.runs[id]`。运行期间每 500ms 批量提交一次活跃耗时 `elapsedMs`，接管进程从已提交值继续计时（停机时长不计入，但突然中断可能漏记最后一次提交后的零散耗时）。
+  - `send_message` 恢复时沿 `pending.clientMsgId` 继续等待发件箱终态；`kick_user` 因网关无幂等键，联网前先提交 `pending.kickStarted = true` 和 `confirmAfter = now + 7050ms`（5s 请求 + 2.05s 收敛窗），接管后**只查 `GET /members` 核实，绝不重放 `POST /kick`**。
+  - 审核调用在发起前先占用 `pending.auditAttempts` 一次额度，进程崩溃会消耗该次额度。
+- **账号、群与定时序列（`server/accounts.ts`、`server/groups.ts`、`server/sequence.ts`）**：
+  - 账号状态迁移按 `expectedFrom` 串行校验，进入终态（`suspended` / `session_expired`）时同事务取消排队消息并移出群成员；退群先处理非群主，最后退群主。
+  - 定时序列启动前全量预检 `{var}` 占位符并记录每步变量来源（默认值或第 N 步覆盖），以回执确认或跳过时刻推算下一步；接管时 `resumeSequences` 仅对已逾期的当前步骤重新按该步 `delaySeconds` 等待，防止重启突刺连发。
+
+### 4. 重试上限与不可确认时的行为
+
+- **发件箱补发上限**：`attempts < 2`，即首次发送 + 满窗可信 404 后**最多同号补发 1 次（总计最多 2 次）**；第 2 次仍超时且满窗 404 则标记 `failed`（`NETWORK_TIMEOUT`）。遇 `429` 限流不消耗尝试次数（`attempts--` 并排队至 `rateLimitedUntil`）。
+- **查回执异常（不可确认）**：查询返回 `503`、非 `404` 错误或未满 `retryNotBefore` 的 `404` 时，消息保持 `unknown`，每 `400ms` 重新排期只重查（如场景 C 在 503 后 521ms 仅重查），**绝不重发 `POST /send`**。若查询服务持续不可用，同账号发件队列会等待保序直至恢复。
+- **Agent 上限与阻断**：单轮最多 `12` 步（`MAX_TURNS = 12`）、活跃墙钟 `60s`（`WALL = 60_000`）、单次模型/审核超时 `TURN_TIMEOUT_MS`（默认 `12000ms`，范围 `10000–15000ms`）、连续协议错误 `3` 次停止；审核无明确结论满 `3` 次进入 `blocked`（`AUDIT_BLOCKED`）停止自动回复并转人工；单步等待发件箱回执上限 `5000ms`（超时返回 `SEND_TIMEOUT` 给模型，发件箱后台继续查证）；`kick_user` 遇成员列表不可读时保持 `reconciling`，每 `500ms` 仅重查成员，受 60s 运行时限约束。
+
+### 5. 假设边界（不承诺绝对只执行一次）
+
+- **不承诺绝对只执行一次**：本实现尽量通过「先落盘、后查证、满窗可信 404 才同号补发一次」降低重复风险，但客户端超时无法强约束外部网关。上述护栏依赖两项前提：① 网关在 8.5s 请求预算内完成裁决并在 2.05s 可见性窗口内可按 `clientMsgId` 查到已落地记录；② 多进程间系统时钟基本同步。若外部网关处理或落盘超出窗口，仍可能产生重复发送；严格只执行一次必须由下游网关原生提供幂等去重或权威终态接口。
+- **其他边界**：单行 JSONB 快照与行锁面向中小规模演示，未做高吞吐压测；建群与移除成员网关接口无幂等键，建群成功但本地落盘前崩溃需在网关核对孤立群，记录移除意图后尚未发出就崩溃需人工复核；崩溃恢复后模型推理与只读查询可能重复执行。
+
+## 第一次试用与离线回放
+
+1. **离线查看超时重试时间线（免登录）**：打开 `http://127.0.0.1:15555/#timeout-replay` 或点击登录页「查看超时重试实测时间线」，切换场景 A（已到 504 查 200 不重发）、场景 B（未到 504 等 2151ms 查 404 同号补发、202 仅受理后由 SSE 确认）、场景 C（查询 503 后 521ms 只重查），试用播放/暂停、上一步/下一步、重播，核对同一 `clientMsgId` 与发送/查回执/落地计数。
+2. **连接服务号并建群**：用 `admin / admin` 登录后在「账号」连接三个服务号，切回「群组」创建协作群（指定 1 名群主与 2 名成员）。
+3. **群聊与自动回复**：选择发言身份发信观察回执；开启「自动回复」后使用「客户提问」或「演示」触发异常场景（`[finish]`、`[audit-block]`、`[bad-json]`、`[late-504]`、`[kick]`），在「运行记录 → 步骤详情」核查工具调用、已审核次数、原消息编号、`executionState` 与原始响应。
+4. **定时发送与只读视角**：在当前群打开「定时发送」创建含 `{name}` 的序列，填写默认/分步变量并预检启动；退出后用 `viewer / viewer` 登录确认所有写入口已隐藏，并可通过侧栏「回放」查阅离线时间线。
 
 ## 构建与验证
 
-`npm run build` 会检查前后端 TypeScript，再将前端构建到 `dist/`。后端由 Node 24 直接运行 TypeScript 源码。演示需启动数据库、后端和网关，单独托管静态文件无法提供 API 或 WebSocket。
-
 ```sh
-npm run build
-npm test
-npm run integration
-npm run demo:recovery
+npm run build        # tsc --noEmit 检查前后端 TypeScript 并构建 dist/
+npm test             # 运行 server/*.test.ts（含 outbox、agent、sequence、llm、mock、timeoutReplay 单测）
+npm run integration  # 集成测试（需专用本地 PostgreSQL 测试库，自动清理临时 schema）
+npm run demo:recovery # 断点恢复实机演示（独立端口 + 临时 schema，验证发信与移除接管）
 npx playwright-core install chromium
-npm run e2e
+npm run e2e          # RUN_E2E=1 集成测试 + 无头 Chromium 端到端回归（支持 CHROMIUM_PATH）
 ```
 
-请先执行 `npm run build`，集成测试会用 `dist/` 验证生产模式首页、登录和 WebSocket。媒体用例从本地模拟网关下载附件，检查运行中群组保护、清库失败时保留文件，以及重启后清理过期附件和孤立文件。Anthropic 协议单测使用本机 HTTP 模拟服务，无需真实模型密钥。
+执行 `npm run integration` 或 `npm run e2e` 前请先运行 `npm run build`（生产模式用例直接加载 `dist/`），并确保当前终端连接专用本地测试库而非业务库。`npm run demo:recovery` 会模拟主进程在发信落地后扣住响应/SSE 崩溃、备进程查回执复用同键，以及移除访客遇 503 只重查成员的完整恢复链路。
 
-### C3 Playwright 端到端场景
+## 媒体下载与独立模型服务
 
-在连接专用测试库的终端中运行上面的 Chromium 安装命令和 `npm run e2e`。已有兼容浏览器时可跳过安装，使用 `CHROMIUM_PATH=/path/to/chromium npm run e2e`。测试进程读取当前 shell 的数据库环境变量，需有创建临时 schema 的权限。请勿连接真实业务库。
+### C1 媒体下载与清理（`server/media.ts`）
 
-`npm run e2e` 自动设置 `RUN_E2E=1`，执行 `server/integration.ts` 的集成场景并启动无头 Chromium。脚本创建模拟群和运行记录，用 viewer 登录、打开群、选择运行记录，检查步骤详情中的错误码和原始响应。后续场景覆盖断网补发、管理员序列预检和发送。公网模式下，浏览器用临时访问密钥完成一次登录验证，再发送消息、模拟客户提问并查看自动回复的工具记录，检查全程没有第二次挑战。脚本使用本机模拟网关与 Agent，无需在线模型密钥，结束后清理临时 schema 和模拟文件。
+群内「演示 → 媒体消息」或网关 `message` 事件携带与 `GATEWAY_URL` 同源的 `/media/:id` 时，主进程在消息提交后后台下载（不跟随重定向，单次超时 15s，上限 32 MiB，并发 3，最多重试 3 次），以数据库编号 + 随机 UUID 保存到 `MEDIA_DIR`（默认 `media/`），`localFilePath` 不对浏览器直接暴露，媒体内容不进入模型上下文。主进程启动时及每小时运行 `cleanupMedia()` 按 `MEDIA_RETENTION_DAYS`（默认 `30`）清理过期文件，并同事务跳过正在运行 Agent 的群及其共享路径引用。
 
-## 范围
+### C2 独立模型服务（`server/llm.ts`）
 
-业务状态和事件保存在 PostgreSQL，模拟网关使用 .local/mock.json。要切换至符合约定的外部服务，可配置 GATEWAY_URL 与 AGENT_URL。TURN_TIMEOUT_MS 默认 12000，限 10000 至 15000。模拟服务按规则选择工具，不具备真实大模型问答能力。独立模型适配服务可按下文单独启动。
-
-单行 JSONB 状态快照与数据库事务锁适合小规模演示。未做生产吞吐压测。成员移除结果不明时会查询成员，网关持续不可用时不能保证最终判定。
-
-| 模块 | 实现与边界 |
-| --- | --- |
-| 启动与会话 | 启动校验 schema 版本，迁移同时预置 10 个账号。访问令牌有效期 15 分钟，刷新凭据通过 HttpOnly cookie 轮换，重放会吊销会话。浏览器合并并发续期请求。 |
-| 账号与群 | 状态变更按预期状态串行校验，终态与队列取消、成员移除同事务提交。建群等待入群确认后提升管理员，退群先处理非群主。网关建群接口没有幂等键，若建群成功后、本地保存前发生崩溃，需在网关核对可能的孤立群。 |
-| 收发与推送 | 按账号顺序投递，限流期间排队。网关断线后从头重放 SSE，按事件编号去重以兼容乱序。消息按群和消息编号合并，时间相同用消息标识区分。WebSocket 使用已提交事件的序号补发。事件和回放成本会随历史增长。 |
-| 主备与定时序列 | PostgreSQL 会话锁选出单个调度进程。序列启动前预检全量占位符，分步覆盖沿用到后续步骤。以回执确认或跳过时刻计算下一步，接管时只为逾期的当前待发步骤重新等待该步延迟。 |
-| 自动回复 | 同群运行串行，期间新来信合并到下一轮。每轮最多 12 次模型决策，累计运行 60 秒或连续 3 次协议错误时停止。审核没有明确结论最多尝试 3 次，然后转人工处理。 |
-
-### 故障恢复的假设和验证
-
-- **发送回执**。收到 504 后等待 2.05 秒，再按原 `clientMsgId` 查询。发出请求但进程没收到响应就退出时，接管进程可提前查询成功回执。只有从原发送意图记账起满 10.55 秒后发起的查询仍返回 404，才允许补发一次。这里假设网关在 8.5 秒请求预算内作出决定、随后 2 秒内落地，且各进程时钟同步。客户端超时无法约束外部服务，超过该假设仍可能重复，严格去重需要网关支持幂等或权威的最终判定。查询服务故障时保留 `unknown` 并重查，同账号队列会等待，恢复时间受网关延迟影响。
-- **运行计时**。模型、审核和工具等待期间，调度器每 150 毫秒检查一次，距上次记账满 500 毫秒时批量保存活跃耗时。新进程从已提交值继续，停机不计。突然中断仍可能漏掉最后一次提交之后的时间，调度阻塞或数据库故障会增大误差。
-- **消息补齐**。首屏记录与消息同一快照的 `seq`，刷新带上 `sinceSeq`，服务端在最新一页之外另返回变动行 `changes`。历史翻页继续用 `before`，不推进补齐进度。一次响应大小随断线期间变动的消息数增长。
-
-`npm test` 用可控时钟覆盖延迟落地、持续 404、查询中断和推理或审核中崩溃。`npm run e2e` 检查断线新增 51 条后的 3 秒补齐及翻页时同时到达的新消息。
-
-## C1 媒体下载与清理
-
-在群内选择「演示 → 媒体消息 → 模拟外部来信」，示例附件下载完成后，消息旁会显示「附件已保存」。
-
-网关的 `message` 事件带有 `mediaUrl` 时，工作台先提交消息，再由主进程在后台下载。只接受与 `GATEWAY_URL` 同源的 HTTP(S) 路径 `/media/:id`，不跟随重定向。每次下载限时 15 秒，文件上限 32 MiB，最多同时下载 3 个文件。失败后后台重试，累计最多 3 次。下载失败不会阻塞收信、消息入库或 Agent 运行。
-
-| 工作台环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `MEDIA_DIR` | 项目根目录下的 `media/` | 可使用绝对路径或相对项目根目录的路径。多个主备进程应挂载同一路径并共享文件。 |
-| `MEDIA_RETENTION_DAYS` | `30` | 正数，按本地文件最后修改时间计算保留天数。 |
-
-文件名使用数据库专属编号和随机 UUID，不使用网址中的文件名。下载完成后，`GET /api/groups/{id}/messages` 的 `items[].localFilePath` 返回服务器本地绝对路径，未下载、失败或清理后为 `null`。本地路径不用于浏览器直接访问，媒体内容不随工具历史传给模型。
-
-主进程启动时和之后每小时调用 `server/media.ts` 导出的 `cleanupMedia()`，关闭时取消定时器和下载。清理只处理当前数据库生成的过期常规文件。在同一数据库事务里检查 `status === 'running'` 的 Agent 任务，跳过这些群的全部媒体及共享同一路径的引用，覆盖触发消息、历史消息和后续可能读取的上下文。其他过期文件先清空所有消息引用并标记已过期，提交成功后再删除文件，避免留下悬空路径或重新下载。删除失败或进程中断遗留的文件会在后续清理时重试。
-
-## 现场演示断点恢复
-
-在上述开发环境中运行 `npm run demo:recovery`。使用有权创建临时 schema 的本地测试库。无需登录或手工停服务。脚本在独立端口运行模拟网关与工作台进程，检查真实 PostgreSQL 记录、网关请求数与网关事件。只会强制停止本次脚本启动的子进程，结束后清理临时 schema 和模拟数据。
-
-1. 发信已落地，扣住响应和事件流，再终止主进程。备用进程按原消息编号查询。模拟 Agent 换调用编号、沿用同一发送键再请求一次。断言原任务完成、同一次审核、同一条消息、一次网关发送。恢复事件流，再检查没有重复记录。
-2. 移除测试访客后扣住响应，终止接手进程。让下一进程第一次查成员遇到 503。断言只重查成员，第二次确认目标已不在群内，原任务完成，移除请求只有一次。
-
-运行状态保存在 console_state.body。steps 记录每轮，pending 保存当前未完成的动作，sends 把本轮任务内的发送键关联到 clientMsgId。发件箱先提交再联网。结果不明时先查询，确认未发才允许按原编号补发一次。移除成员没有网关幂等键，先记录意图，恢复后只核实成员。若记录意图后请求尚未发出就退出，可能需要人工处理。成员查询持续不可用时受运行总时限约束。审核发起前先占用一次尝试额度，中断可能消耗一次额度。模型推理和只读查询可能重复，跨任务使用相同发送键不会自动合并。
-
-## C2 独立模型服务
-
-后端的 server/agent.ts 在每轮保存调用与结果，检查参数、权限和审核，再由后端执行工具。server/llm.ts 是单独的模型服务，接收 /agent/turn 和 /agent/audit。选择工具使用模型原生的 function calling，服务端将同一 runId 的历史调用和对应结果按编号配对后送回模型。模型只提出动作。审核端点使用本地规则，拦截疑似凭据及自动移除成员等请求，演示移除请使用默认模拟服务。
-
-仅在独立模型服务的终端中设置以下环境变量，再运行 `npm run agent:llm`。默认监听 `127.0.0.1:15558`，可用 `LLM_PORT` 修改端口。密钥应通过进程环境注入，不要放进前端变量或提交到仓库。显式设置的 `LLM_PROVIDER` 优先。未设置时，有 `ANTHROPIC_API_KEY` 就使用 Anthropic Messages API，否则沿用 OpenAI 兼容协议。
+默认演示使用本机规则模拟服务。如需接入真实模型，在单独终端配置以下环境变量后运行 `npm run agent:llm`，并在工作台终端设置 `AGENT_URL=http://127.0.0.1:15558 npm run dev`（密钥仅通过进程环境注入，勿提交或写入前端；仅输入虚构测试内容）。未显式设置 `LLM_PROVIDER` 时，存在 `ANTHROPIC_API_KEY` 走 Anthropic Messages API（`/v1/messages`），否则走 OpenAI 兼容 `/chat/completions`。
 
 | 服务 | 环境变量 |
 | --- | --- |
-| Claude 官方 | `LLM_PROVIDER=anthropic`，设置 `ANTHROPIC_API_KEY`。默认 `ANTHROPIC_BASE_URL=https://api.anthropic.com`、`ANTHROPIC_MODEL=claude-sonnet-4-5`。 |
-| Kimi 的 Anthropic 兼容端点 | `LLM_PROVIDER=anthropic`，将 `ANTHROPIC_BASE_URL` 设为 `https://api.kimi.com/coding` 或 `https://api.moonshot.cn/anthropic`。使用对应端点的 `ANTHROPIC_API_KEY`，将 `ANTHROPIC_MODEL` 设为该端点支持工具调用的模型名。 |
-| Gemini | `LLM_PROVIDER=gemini`，设置 `GEMINI_API_KEY` 和 `LLM_MODEL`，留空 `LLM_BASE_URL` 与 `LLM_API_KEY`。默认使用 [Gemini 的 OpenAI 兼容接口](https://ai.google.dev/gemini-api/docs/openai)，根地址为 `https://generativelanguage.googleapis.com/v1beta/openai`。 |
-| 其他 OpenAI 兼容服务 | `LLM_PROVIDER=openai`，设置 `LLM_BASE_URL`（含服务需要的 `/v1` 等前缀）、`LLM_API_KEY` 和 `LLM_MODEL`。 |
+| Claude 官方 | `LLM_PROVIDER=anthropic`、`ANTHROPIC_API_KEY`（默认 `ANTHROPIC_BASE_URL=https://api.anthropic.com`、`ANTHROPIC_MODEL=claude-sonnet-4-5`） |
+| Kimi Anthropic 兼容端点 | `LLM_PROVIDER=anthropic`、`ANTHROPIC_BASE_URL`（如 `https://api.kimi.com/coding`）、`ANTHROPIC_API_KEY`、`ANTHROPIC_MODEL` |
+| Gemini | `LLM_PROVIDER=gemini`、`GEMINI_API_KEY`、`LLM_MODEL`（留空 `LLM_BASE_URL` 与 `LLM_API_KEY`，走官方 OpenAI 兼容根地址） |
+| 其他 OpenAI 兼容服务 | `LLM_PROVIDER=openai`、`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` |
 
-Anthropic 适配器保留根地址中的路径前缀，去除尾部斜杠，向 `/v1/messages` 发起 POST，使用 `x-api-key` 和 `anthropic-version: 2023-06-01`。系统指令放在顶层 `system`，工具使用 `input_schema`，历史中的 `tool_use` 与 `tool_result` 按调用编号配对。每轮向后端返回一次工具调用或一段结束文本。Gemini 和其他 OpenAI 兼容服务继续使用 `/chat/completions`。
-
-另一个终端按启动步骤配置数据库，执行 `AGENT_URL=http://127.0.0.1:15558 npm run dev`。无需更换网关。打开自动回复，在测试群模拟外部提问。调用外部模型可能计费，会传输触发消息和工具返回的历史，限虚构数据。移除 AGENT_URL 并重启工作台即可恢复模拟。模型服务不可用时会记录失败，不会退回模拟答案。测试使用本机 HTTP 替身验证协议，不能据此断言特定供应商可用。
-
-运行详情中的步骤结果保留当时返回给模型的内容。消息的最新状态来自发件箱，迟到的回执可能更新显示。工具调用编号用于配对一次调用和结果，发送键用于同一任务下的重试去重，消息编号用于向网关查回执。三者作用不同。
-
-如需限制发送给外部模型的会话内容，可在独立服务设置 `LLM_OPT_IN_ONLY=1`。此时每条触发消息都必须带 `[LLM] ` 前缀且正文不超过 300 字符，近期历史只保留带该前缀的外部来信。未标记的触发批次会被拒绝。此选项仅筛选会话文本，仍需避免在演示中输入敏感数据。
+审核端点 `/agent/audit` 使用本地规则，拦截疑似凭据与自动移除等请求；如需限制外发内容，可在模型服务进程设置 `LLM_OPT_IN_ONLY=1`（仅允许带 `[LLM] ` 前缀且 ≤300 字符的触发消息与历史）。
 
 ## 许可证
 

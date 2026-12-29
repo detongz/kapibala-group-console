@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import type { ReactNode } from 'react'
 import Sequences from './Sequences.tsx'
+import TimeoutReplay from './TimeoutReplay.tsx'
 import './groups.css'
 
 type Account = { id: string; status: string; platformUserId: string | null; rateLimitedUntil: string | null }
@@ -192,6 +193,7 @@ const glyphs = {
   find: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
   send: 'M3 4l18 8-18 8 3-8z M6 12h14',
   log: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h4',
+  replay: 'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M12 7v5l3 2',
 }
 export function Icon({ name, size = 18 }: { name: keyof typeof glyphs; size?: number }) {
   return (
@@ -597,6 +599,7 @@ export default function Groups(props: Props) {
   const [groups, setGroups] = useState<Group[]>([]),
     [selected, select] = useState(localStorage.getItem('lastGroup') || '')
   const [accountView, setAccountView] = useState(false),
+    [replayView, setReplayView] = useState(false),
     [filter, setFilter] = useState('全部'),
     [query, search] = useState('')
   const [pane, open] = useState<Pane>(''),
@@ -669,11 +672,13 @@ export default function Groups(props: Props) {
     pop('')
     warn('')
     setAccountView(false)
+    setReplayView(false)
     simulate('')
   }
   function drawer(next: Pane) {
     setAccountView(false)
-    open(pane === next && !accountView ? '' : next)
+    setReplayView(false)
+    open(pane === next && !accountView && !replayView ? '' : next)
   }
   function runDetails(r: string) {
     if (trace !== r) {
@@ -888,7 +893,7 @@ export default function Groups(props: Props) {
       aria-label={text}
     >
       <Icon name={name} size={20} />
-      {({ 定时序列: '定时', 服务账号: '账号', 退出登录: '退出' } as Record<string, string>)[text] || text}
+      {({ 定时序列: '定时', 服务账号: '账号', 超时回放: '回放', 退出登录: '退出' } as Record<string, string>)[text] || text}
     </button>
   )
   return (
@@ -899,16 +904,27 @@ export default function Groups(props: Props) {
             <Icon name="chat" size={22} />
           </button>
           <div className="nav-items">
-            {nav('users', '群组', () => jump(id), !accountView && pane !== '定时发送')}
-            {nav('time', '定时序列', () => drawer('定时发送'), !accountView && pane === '定时发送', !id)}
+            {nav('users', '群组', () => jump(id), !accountView && !replayView && pane !== '定时发送')}
+            {nav('time', '定时序列', () => drawer('定时发送'), !accountView && !replayView && pane === '定时发送', !id)}
             {nav(
               'card',
               '服务账号',
               () => {
                 open('')
+                setReplayView(false)
                 setAccountView(true)
               },
               accountView,
+            )}
+            {nav(
+              'replay',
+              '超时回放',
+              () => {
+                open('')
+                setAccountView(false)
+                setReplayView(true)
+              },
+              replayView,
             )}
             {!viewer &&
               nav(
@@ -916,6 +932,7 @@ export default function Groups(props: Props) {
                 '演示',
                 () => {
                   setAccountView(false)
+                  setReplayView(false)
                   pop('模拟外部来信')
                 },
                 false,
@@ -930,7 +947,9 @@ export default function Groups(props: Props) {
         </div>
       </nav>
       {!modal && alert}
-      {accountView ? (
+      {replayView ? (
+        <TimeoutReplay onBack={() => setReplayView(false)} backLabel="返回群组" />
+      ) : accountView ? (
         <Accounts {...props} />
       ) : (
         <div className="workspace-body">
@@ -1014,15 +1033,21 @@ export default function Groups(props: Props) {
               <Icon name="chat" size={40} />
               <h2>还没有群聊</h2>
               {viewer ? (
-                '群组创建后可以在这里查看消息。'
+                <p>群组创建后可以在这里查看消息，也可以先查看超时重试离线回放。</p>
               ) : (
-                <>
-                  <p>先连接至少两个服务号，再建群。</p>
+                <p>先连接至少两个服务号，再建群。</p>
+              )}
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', marginTop: 12 }}>
+                {!viewer && (
                   <button className="btn primary" onClick={() => setAccountView(true)}>
                     管理服务账号
                   </button>
-                </>
-              )}
+                )}
+                <button className="btn" onClick={() => setReplayView(true)}>
+                  <Icon name="replay" size={15} />
+                  查看超时重试时间线
+                </button>
+              </div>
             </div>
           ) : (
             <>

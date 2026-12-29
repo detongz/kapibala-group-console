@@ -2567,3 +2567,58 @@ dialog::backdrop {
   color: var(--ink-muted);
   font-style: italic;
 }
+@media (max-width: 760px) {
+  .app-shell:has(.tr-pane) {
+    min-width: 0;
+    width: 100%;
+    height: auto;
+    min-height: 100vh;
+    flex-direction: column;
+    overflow-x: hidden;
+  }
+  .app-shell:has(.tr-pane) .nav-rail {
+    width: 100%;
+    flex-direction: row;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .app-shell:has(.tr-pane) .nav-top {
+    flex-direction: row;
+    gap: 8px;
+    width: auto;
+  }
+  .app-shell:has(.tr-pane) .nav-items {
+    flex-direction: row;
+    margin-top: 0;
+    padding: 0;
+    gap: 4px;
+    width: auto;
+  }
+  .app-shell:has(.tr-pane) .nav-btn {
+    width: auto;
+    height: 36px;
+    padding: 0 8px;
+    flex-direction: row;
+    border-radius: 9px;
+  }
+  .app-shell:has(.tr-pane) .nav-btn.active:before {
+    display: none;
+  }
+  .app-shell:has(.tr-pane) .nav-bottom {
+    flex-direction: row;
+    width: auto;
+    padding: 0;
+    gap: 6px;
+  }
+  .app-shell:has(.tr-pane) .nav-bottom small {
+    display: none;
+  }
+  .app-shell:has(.tr-pane) .tr-pane {
+    height: auto;
+    overflow: visible;
+  }
+  body:has(.tr-pane) {
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
