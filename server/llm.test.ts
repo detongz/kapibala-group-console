@@ -380,3 +380,18 @@ test('Anthropic service forwards timeout feedback in merged user turn and return
   )
   assert.match(seen[1].system, /timed out, shorten your reply/i)
 })
+
+test('sales shares use revenue, not volume or a check of the sum alone', async () => {
+  const { salesBreakdown } = await import('./sales.ts')
+  const check = salesBreakdown('甲1.20元月销5，乙5元月销2，丙2元月销1，请算销售额和占比。')!
+  assert.equal(check.facts.totalYuan, '18.00')
+  assert.deepEqual(check.facts.rows.map(r => r.sharePercent), [33.33,55.56,11.11])
+  assert(check.matches('33.33% 55.56% 11.11%'))
+  assert(check.matches('33.3％ 55.6％ 11.1％'))
+  assert(!check.matches('62.5% 25% 12.5%'))
+  assert(!check.matches('55.56% 33.33% 11.11%'))
+  assert(!check.matches('33.3%'))
+  assert.equal(salesBreakdown('甲1元月销0，乙2元月销0，销售额和占比'), undefined)
+  assert.equal(salesBreakdown('甲1元月销2，乙2元月销3，销售额和销量占比'), undefined)
+  assert.equal(salesBreakdown('甲1元月销2，乙2元月销3，丙3元月销4万，销售额和占比'), undefined)
+})

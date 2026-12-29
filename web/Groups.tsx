@@ -421,7 +421,7 @@ function Accounts({
       <div className="subview-inner">
         <header className="subview-head">
           <div>
-            <h2>服务账号</h2>
+            <h2>服务账号管理</h2>
             <small>
               {accounts.length} 个服务号 · {accounts.filter((a) => a.status === 'online').length} 个在线
             </small>
@@ -430,7 +430,11 @@ function Accounts({
             刷新
           </button>
         </header>
-        <table>
+        <p className="account-guide">
+          {viewer ? '只读操作员可查看状态，不能更改账号。' : '管理员可连接、标记离线、重连或释放预置服务号。释放后回到待连接状态。'}
+          <br />服务号是群内发言身份。登录权限由操作员身份决定，模拟客户来信请到群聊中测试。
+        </p>
+        <table aria-label="服务账号状态">
           <thead>
             <tr>
               <th>账号</th>
@@ -441,11 +445,11 @@ function Accounts({
           </thead>
           <tbody>
             {accounts.map((a) => (
-              <tr key={a.id}>
+              <tr key={a.id} data-account={a.id}>
                 <td>
                   <div className="member-left">
                     <Avatar id={a.id} />
-                    {service(a.id)}
+                    {service(a.id)} <small>{a.id}</small>
                   </div>
                 </td>
                 <td>{a.platformUserId || '—'}</td>
@@ -597,8 +601,8 @@ function Trace({ run }: { run: Run }) {
 export default function Groups(props: Props) {
   const { api, accounts, viewer, version, refresh, logout, connected } = props
   const [groups, setGroups] = useState<Group[]>([]),
-    [selected, select] = useState(localStorage.getItem('lastGroup') || '')
-  const [accountView, setAccountView] = useState(false),
+    [selected, select] = useState('')
+  const [accountView, showAccounts] = useState(() => location.hash === '#accounts'),
     [replayView, setReplayView] = useState(false),
     [filter, setFilter] = useState('全部'),
     [query, search] = useState('')
@@ -665,6 +669,21 @@ export default function Groups(props: Props) {
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
   )
+  function setAccountView(visible: boolean) {
+    showAccounts(visible)
+    if (visible || location.hash === '#accounts')
+      history.replaceState(null, '', location.pathname + location.search + (visible ? '#accounts' : ''))
+  }
+  useEffect(() => {
+    function navigate() {
+      showAccounts(location.hash === '#accounts')
+      setReplayView(location.hash === '#timeout-replay')
+      open('')
+      pop('')
+    }
+    window.addEventListener('hashchange', navigate)
+    return () => window.removeEventListener('hashchange', navigate)
+  }, [])
   function jump(target: string) {
     askIn('')
     select(target)
@@ -688,9 +707,6 @@ export default function Groups(props: Props) {
     show(r)
     open('步骤详情')
   }
-  useEffect(() => {
-    if (id) localStorage.setItem('lastGroup', id)
-  }, [id])
   useEffect(() => {
     let live = true
     api('/api/groups')
@@ -893,7 +909,7 @@ export default function Groups(props: Props) {
       aria-label={text}
     >
       <Icon name={name} size={20} />
-      {({ 定时序列: '定时', 服务账号: '账号', 超时回放: '回放', 退出登录: '退出' } as Record<string, string>)[text] || text}
+      {({ 定时序列: '定时', 账号管理: '账号管理', 超时回放: '回放', 退出登录: '退出' } as Record<string, string>)[text] || text}
     </button>
   )
   return (
@@ -908,7 +924,7 @@ export default function Groups(props: Props) {
             {nav('time', '定时序列', () => drawer('定时发送'), !accountView && !replayView && pane === '定时发送', !id)}
             {nav(
               'card',
-              '服务账号',
+              '账号管理',
               () => {
                 open('')
                 setReplayView(false)
@@ -929,7 +945,7 @@ export default function Groups(props: Props) {
             {!viewer &&
               nav(
                 'flask',
-                '演示',
+                '模拟来信',
                 () => {
                   setAccountView(false)
                   setReplayView(false)
@@ -1242,12 +1258,13 @@ export default function Groups(props: Props) {
                             field.current?.focus()
                           }}
                         >
-                          客户提问
+                          模拟客户提问
                         </button>
                       </div>
                       <div className="composer-box">
                         <textarea
                           ref={field}
+                          autoComplete="off"
                           id="chatTextarea"
                           className="composer-textarea"
                           aria-label={asking ? '客户测试问题' : '服务号回复'}
@@ -1275,12 +1292,12 @@ export default function Groups(props: Props) {
                                 ? '请先开启上方的自动回复'
                                 : group.activeAgentRunId
                                   ? '助手正在处理…'
-                                  : '虚构来信 · 使用当前配置的助手'
+                                  : '模拟客户来信 · 将触发当前配置的助手，请勿输入隐私信息'
                               : !canSend
                                 ? '当前账号不可用，草稿已保留，请选择其他身份。'
                                 : account(from)?.status === 'rate_limited'
                                   ? '该号限流中，发送后将排队等待恢复。'
-                                  : '己方发言不会触发助手 · 试回复请点「客户提问」'}
+                                  : '己方发言不会触发助手 · 试回复请点「模拟客户提问」'}
                           </span>
                           <button
                             id="sendMsgBtn"
@@ -1504,7 +1521,7 @@ export default function Groups(props: Props) {
                 ) : (
                   <>
                     <small>
-                      本地模拟网关 ·{' '}
+                      模拟客户 · 仅在当前群生成一条外部来信 ·{' '}
                       {group.agentEnabled
                         ? '已开启自动回复。可在运行记录中查看每一步。'
                         : '自动回复已关，仅会收到来信。'}

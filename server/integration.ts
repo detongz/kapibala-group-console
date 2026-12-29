@@ -77,6 +77,7 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
+    assert.equal(r.headers.get('cache-control'), 'no-store')
     const value: any = await r.json()
     assert.ok(want ? r.status === want : r.ok, path + ' ' + r.status + ' ' + JSON.stringify(value.error))
     return value
@@ -84,10 +85,46 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
   const login = async (username: string) => {
     token = (await call('auth/login', { username, password: username })).accessToken
   }
+  await t.test('Session rotation, operator binding, replay and immediate logout', async () => {
+    const post = async (action: string, cookie = '', access = '', username = 'viewer') => {
+      const res = await fetch(base+'/api/auth/'+action, {
+        method: 'POST', headers: { Cookie: cookie, Authorization: 'Bearer '+access },
+        body: JSON.stringify({ username, password: username }),
+      })
+      const value = await res.json() as any
+      const set = res.headers.get('set-cookie') || ''
+      assert.equal(res.headers.get('cache-control'), 'no-store')
+      assert.equal(value.refreshToken, undefined)
+      if (res.ok && action !== 'logout') {
+        assert.match(set, /HttpOnly; SameSite=Strict/)
+        assert.doesNotMatch(set, /Max-Age|Expires/i)
+      }
+      return { status: res.status, cookie: set.split(';')[0], token: value.accessToken }
+    }
+    const initial = await post('login')
+    const other = await post('login', '', '', 'admin')
+    assert.equal((await post('refresh', other.cookie, initial.token)).status, 401)
+    const next = await post('refresh', initial.cookie)
+    assert.equal(next.status, 200)
+    assert.notEqual(next.cookie, initial.cookie)
+    assert.equal((await post('refresh', initial.cookie, initial.token)).status, 401)
+    token = next.token
+    await call('accounts', undefined, 'GET', 401)
+    assert.equal((await post('refresh', next.cookie)).status, 401)
+    assert.equal((await post('logout', other.cookie, other.token)).status, 200)
+    token = other.token
+    await call('accounts', undefined, 'GET', 401)
+  })
   await login('viewer')
   assert.equal((await call('accounts')).length, 10)
   await call('accounts/acc-01/connect', {}, 'POST', 403)
+  await call('accounts/acc-10/transition', {expectedFrom:'idle',to:'online'}, 'POST', 403)
+  await call('groups/absent/simulate', {text:'denied'}, 'POST', 403)
+  await call('groups/absent/send', {text:'denied'}, 'POST', 403)
   await login('admin')
+  await call('accounts/acc-10/transition', { to: 'online' }, 'POST', 400)
+  await call('accounts/acc-10/connect', { expectedFrom: 'disconnected' }, 'POST', 409)
+  await call('accounts/acc-10/transition', { expectedFrom: 'idle', to: 'idle' }, 'POST', 409)
   const ids = ['acc-01', 'acc-02', 'acc-03']
   for (const id of ids) await call('accounts/' + id + '/connect', {})
   const { jobId } = await call('groups', { creatorAccountId: ids[0], memberAccountIds: ids.slice(1) })
@@ -277,11 +314,55 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
           await q('input[autocomplete=username]').fill(v)
           await q('input[type=password]').fill(v)
           await click('登录')
-          await click('服务账号')
+          await click('账号管理')
           await q('tbody tr').first().waitFor()
         }
+        await p.goto(base)
+        await p.evaluate(() => {
+          localStorage.setItem('lastGroup', 'legacy')
+          sessionStorage.setItem('token', 'legacy')
+          sessionStorage.setItem('username', 'admin')
+        })
+        const checkStorage = async (tab: typeof p) => {
+          assert.deepEqual(await tab.evaluate(async () => [
+            localStorage.length, sessionStorage.length, (await indexedDB.databases()).length, (await caches.keys()).length,
+          ]), [0,0,0,0])
+        }
         await signin('viewer')
+        await checkStorage(p)
         assert.equal(await q('tbody button').count(), 0)
+        let refreshes = 0
+        p.on('request', req => { if (req.url() === base+'/api/auth/refresh') refreshes++ })
+        const rotated = p.waitForResponse(r => r.url() === base+'/api/auth/refresh' && r.status() === 200)
+        await db.query("UPDATE "+schema+".console_sessions SET expires=now()-interval '1 second' WHERE username='viewer'")
+        await click('刷新')
+        await rotated
+        await q('.proto-pill-rail').filter({hasText:'已连接'}).waitFor()
+        await checkStorage(p)
+        const admin = await browser.newPage()
+        admin.setDefaultTimeout(5500)
+        await admin.goto(base+'/#accounts')
+        await admin.locator('input[autocomplete=username]').fill('admin')
+        await admin.locator('input[type=password]').fill('admin')
+        await admin.getByRole('button',{name:'登录',exact:true}).click()
+        await admin.getByRole('heading',{name:'服务账号管理'}).waitFor()
+        const row = '[data-account="acc-10"]'
+        for (const [action, state] of [['连接','在线'],['标记离线','离线'],['重连','在线'],['释放账号','待连接']]) {
+          await admin.locator(row).getByRole('button',{name:action,exact:true}).click()
+          await q(row+' .pill').filter({hasText:state}).waitFor({timeout:3000})
+          assert.equal(await q(row+' .pill').innerText(),state)
+        }
+        await admin.getByRole('button',{name:'群组',exact:true}).click()
+        await admin.locator('#chatTextarea').fill('unsent private draft')
+        await checkStorage(admin)
+        await admin.getByRole('button',{name:'退出登录'}).click()
+        await admin.locator('input[type=password]').waitFor()
+        await checkStorage(admin)
+        await admin.close()
+        assert.equal(refreshes, 1)
+        assert.equal(await q('tbody button').count(), 0)
+        console.log('browser: account lifecycle synchronized to independent viewer, legacy keys removed and stores empty')
+
         await click('群组')
         await q('.conv-item').first().click()
         await click('运行记录')
@@ -294,6 +375,8 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         assert(s.includes('BAD_JSON') && s.includes('UNKNOWN_TOOL') && s.includes('{bad'))
         console.log('browser: viewer, blocked, rawResponse, error codes verified')
         await p.reload()
+        await q('input[type=password]').waitFor()
+        await signin('viewer')
         await click('群组')
         await q('.grp-msg-row').first().waitFor()
         await p.waitForFunction(() => !!(window as any).qaAuthed)
@@ -329,6 +412,8 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         // Reload with a real history cursor. Hold the older page until a live
         // arrival has rendered, then verify the two updates merged exactly once.
         await p.reload()
+        await q('input[type=password]').waitFor()
+        await signin('viewer')
         await click('群组')
         await q('.grp-msg-bubble').nth(49).waitFor()
         let release!: () => void
@@ -399,14 +484,14 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
           () => document.querySelector('[aria-label="自动回复"]')?.getAttribute('aria-checked') === 'true',
         )
         await input.fill('服务号暂存')
-        await click('客户提问')
+        await click('模拟客户提问')
         assert.equal(await input.inputValue(), '')
         await input.fill('报价需要哪些资料？')
         await click('模拟提问')
         await q('.agent-bubble').filter({ hasText: '收到：报价需要哪些资料？' }).waitFor()
         await q('.speaker-pill').first().click()
         assert.equal(await input.inputValue(), '服务号暂存')
-        await click('演示')
+        await click('模拟来信')
         await click('审核无结果')
         await click('模拟外部来信')
         await q('#takeOver').waitFor()
@@ -428,7 +513,7 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
         await click('退出登录')
         await p.getByText(/服务器未确认注销/).waitFor()
         await sleep(200)
-        assert.equal(await p.evaluate(() => sessionStorage.getItem('token')), '')
+        assert.equal(await p.evaluate(() => sessionStorage.getItem('token')), null)
         assert.deepEqual(uncaught, [])
         console.log('browser: local logout under HTTP 503 without unhandled rejections OK')
       } finally {
@@ -560,6 +645,98 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
       await until(() => stat(file).catch((e: NodeJS.ErrnoException) => e.code), code => code === 'ENOENT')
   })
 
+  if (process.env.RUN_E2E === '1')
+    await t.test('Browser → loopback model adapter: timeout, concise retry, share checks and no repeat send', async (sub) => {
+      const { createServer } = await import('node:http')
+      const { service } = await import('./llm.ts')
+      const { chromium } = await import('playwright-core')
+      let step = 0, task = '', compact = false, verified = false
+      const provider = createServer(async (req, res) => {
+        let raw = ''
+        for await (const chunk of req) raw += chunk
+        const body = JSON.parse(raw)
+        const turn = ++step
+        const choose = (name: string, args: object) => res.end(JSON.stringify({
+          choices: [{ message: { tool_calls: [{ id: randomUUID(), type: 'function',
+            function: { name, arguments: JSON.stringify(args) } }] } }],
+        }))
+        if (turn === 1) return choose('get_recent_messages', { limit: 8 })
+        if (task === 'research' && turn === 2) {
+          // Deliberately stall the HTTP body beyond the real 11.5 s adapter budget.
+          res.writeHead(200)
+          res.write('{"choices":')
+          return
+        }
+        const system = body.messages[0].content
+        if (task === 'research' && turn === 3) {
+          compact = system.includes('Retry compactly') && body.messages.at(-1).content.includes('TURN_TIMEOUT')
+          return choose('send_message', { idempotency_key: 'one', text: '先验证留存，再扩大试点。缺少外部数据，结论仅供验证。' })
+        }
+        if (task === 'research' && turn === 4)
+          return choose('send_message', { idempotency_key: 'another', text: 'unexpected second message' })
+        if (task === 'sales' && turn === 2)
+          return choose('send_message', { idempotency_key: 'calc', text: '甲占50%，乙占50%' })
+        if (task === 'sales' && turn === 3) {
+          verified = system.includes('"sharePercent":25') && body.messages.at(-1).content.includes('SHARE_MISMATCH')
+          return choose('send_message', { idempotency_key: 'calc', text: '甲20元占25%，乙60元占75%，合计80元。' })
+        }
+        return choose('finish', { summary: '已提交，状态以回执为准' })
+      })
+      const address = (s: typeof provider) => 'http://127.0.0.1:' + (s.address() as {port:number}).port
+      provider.listen(0,'127.0.0.1')
+      sub.after(() => { provider.close(); provider.closeAllConnections() })
+      await once(provider, 'listening')
+      const adapter = service({ model:'fixture', key:'test-only', base:address(provider) })
+      adapter.listen(0,'127.0.0.1')
+      sub.after(() => { adapter.close(); adapter.closeAllConnections() })
+      await once(adapter, 'listening')
+      await stop()
+      await start({ AGENT_URL:address(adapter), TURN_TIMEOUT_MS:'15000' })
+      await login('admin')
+      await call(g, { agentEnabled:true }, 'PATCH')
+      const browser = await chromium.launch({ headless:true, executablePath:process.env.CHROMIUM_PATH || undefined })
+      sub.after(async () => { await browser.close() })
+      const page = await browser.newPage()
+      page.setDefaultTimeout(6000)
+      const click = (name: string) => page.getByRole('button',{name, exact:true}).first().click()
+      await page.goto(base)
+      await page.locator('input[autocomplete=username]').fill('admin')
+      await page.locator('input[type=password]').fill('admin')
+      await click('登录')
+      await page.locator('.conv-item').filter({hasText:'[media] retention'}).first().click()
+      await click('模拟客户提问')
+      for (const [scenario,question,answer] of [
+        ['research','调研一个新市场，列出用户需求、风险、对照实验和分阶段进入建议，区分事实和假设。','先验证留存'],
+        ['sales','甲10元月销2，乙12元月销5，计算销售额和占比。','甲20元占25%'],
+      ]) {
+        task = scenario
+        step = 0
+        const before = (await runs())[0].id
+        const latest = (await list())[0].msgId
+        await page.locator('#chatTextarea').fill(question)
+        const begin = Date.now()
+        await click('模拟提问')
+        const rows = await until(runs, rows => rows[0].id !== before && rows[0].status !== 'running', 23000)
+        const run = await call('agent-runs/'+rows[0].id)
+        assert.equal(run.status,'finished')
+        const sends = run.steps.filter((s:any)=>s.name==='send_message')
+        assert.equal(sends.length,1)
+        assert.equal(sends[0].auditAttempts,1)
+        assert.equal(run.steps.at(-1).name,'finish')
+        assert.match(run.steps[1].resultSummary, task === 'research' ? /TURN_TIMEOUT/ : /SHARE_MISMATCH/)
+        if (task === 'research') assert.match(run.steps[3].resultSummary,/ALREADY_SUBMITTED/)
+        await stage(sends[0].clientMsgId,'sent')
+        await page.locator('.agent-bubble').filter({hasText:answer}).waitFor()
+        const messages = await list()
+        assert.equal(messages.filter(m=>m.clientMsgId===sends[0].clientMsgId).length,1)
+        assert.equal(messages.some(m=>m.text==='unexpected second message'||m.text==='甲占50%，乙占50%'),false)
+        assert.notEqual(messages[0].msgId,latest)
+        console.log('offline provider',task,'ms',Date.now()-begin,'turns',step,'audited and sent once')
+      }
+      assert(compact && verified)
+      await call('auth/logout', {})
+    })
+
   const accessKey = randomBytes(32).toString('hex')
   const solve = (question: string) => {
     const [a, b] = question.split(' + ').map(Number)
@@ -635,7 +812,7 @@ test('operator journey on a temporary database schema', { timeout: 90000 }, asyn
           await p.locator('.grp-msg-bubble').filter({ hasText: text }).first().waitFor()
         }
         await compose('manual from browser')
-        await click('客户提问')
+        await click('模拟客户提问')
         await compose('question from browser')
         await p.locator('.grp-msg-bubble').filter({ hasText: '收到：question from browser' }).waitFor()
         await click('运行记录')

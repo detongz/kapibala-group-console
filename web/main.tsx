@@ -5,29 +5,41 @@ import Groups, { Icon } from './Groups.tsx'
 import TimeoutReplay from './TimeoutReplay.tsx'
 import { config, loadConfig, useLoginGuard } from './BotGuard.tsx'
 
-let token = sessionStorage.getItem('token') || ''
-let username = sessionStorage.getItem('username') || ''
+// Remove only the keys written by previous versions, even on the public replay route.
+try { window.localStorage.removeItem('lastGroup') } catch { /* storage disabled */ }
+try {
+  window.sessionStorage.removeItem('token')
+  window.sessionStorage.removeItem('username')
+} catch { /* storage disabled */ }
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload()
+})
+let token = ''
+let username = ''
+let session = 0
 let refreshing: Promise<void> | undefined
 function remember(t = '', u = '') {
+  session++
   token = t
   username = u
-  sessionStorage.setItem('token', t)
-  sessionStorage.setItem('username', u)
 }
 async function api(path: string, method = 'GET', body?: unknown, retry = true): Promise<any> {
-  const used = token
+  const used = token, current = session
   const r = await fetch(path, {
-    method,
+    method, cache: 'no-store',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + used },
     body: JSON.stringify(body),
   })
   if (r.status === 401 && retry && !path.includes('/auth/')) {
+    if (current !== session || !used) throw Error('会话已结束')
     if (used === token) {
       refreshing ??= api('/api/auth/refresh', 'POST', {}, false)
-        .then((d) => remember(d.accessToken, d.username))
+        .then((d) => {
+          if (session !== current || d.username !== username) throw Error('会话已变更')
+          token = d.accessToken
+        })
         .catch((e) => {
-          remember()
-          location.reload()
+          if (current === session) { remember(); location.reload() }
           throw e
         })
         .finally(() => {
@@ -35,6 +47,7 @@ async function api(path: string, method = 'GET', body?: unknown, retry = true): 
         })
       await refreshing
     }
+    if (current !== session) throw Error('会话已结束')
     return api(path, method, body, false)
   }
   const d = await r.json()
@@ -176,7 +189,7 @@ function App() {
         <section>
           {mark}
           <h1>登录工作台</h1>
-          <form
+          <form autoComplete="off"
             onSubmit={(e) => {
               e.preventDefault()
               void login()
@@ -195,7 +208,7 @@ function App() {
               {config.accessKeyMode ? '访问密钥' : '密码'}
               <input
                 type="password"
-                autoComplete={config.accessKeyMode ? 'off' : 'current-password'}
+                autoComplete={'off'}
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -245,12 +258,14 @@ function App() {
         refresh={() => update((n) => n + 1)}
         logout={async () => {
           let message = ''
+          await refreshing?.catch(() => {})
           try {
             await api('/api/auth/logout', 'POST')
           } catch {
             message = '本页已退出。服务器未确认注销，使用共享电脑请清除本站数据。'
           } finally {
             remember()
+            setPassword('')
             setAccounts([])
             setUser('')
             setError(message)

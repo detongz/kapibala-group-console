@@ -37,7 +37,9 @@ export async function gateway(path:string,body?:object){
 export async function accountAction(id:string,action:string,b:any){
   const a=await read(s=>Object.hasOwn(s.accounts,id)?s.accounts[id]:null)
   if(!a)fail(404,'ACCOUNT_NOT_FOUND')
-  const from=action==='connect'?a.status:b.expectedFrom,to=action==='connect'?'online':b.to
+  const from=action==='connect' && b.expectedFrom===undefined ? a.status : b.expectedFrom
+  const to=action==='connect'?'online':b.to
+  if(action==='connect' && b.to!==undefined && b.to!=='online')fail(400,'VALIDATION_ERROR')
   if(typeof from!=='string'||typeof to!=='string')fail(400,'VALIDATION_ERROR')
   if(!legal[from]?.includes?.(to)||(action==='connect'&&!['idle','disconnected'].includes(from)))fail(409,'ILLEGAL_TRANSITION')
   if(from!==a.status)fail(409,'CAS_CONFLICT')

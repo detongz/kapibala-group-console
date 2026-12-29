@@ -2622,3 +2622,11 @@ dialog::backdrop {
     overflow-x: hidden;
   }
 }
+
+.account-guide {
+  margin: 0 0 18px;
+  color: var(--ink-secondary);
+  line-height: 1.75;
+  font-size: 14px;
+}
+.nav-items .nav-btn { width: 62px; padding: 0; }

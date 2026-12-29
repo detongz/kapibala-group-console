@@ -300,7 +300,11 @@ function recordTurn(s: any, run: Run, response: ResponseData) {
           ? 'Use a new tool ID.'
           : response.status && !ok(response)
             ? `Agent service returned HTTP ${response.status}${typeof response.data?.code === 'string' ? ' (' + response.data.code + ')' : ''}.`
-            : 'Expected one valid response block.')
+            : 'Expected one valid response block.') +
+      (response.data?.code === 'OUTPUT_TRUNCATED' ? ' Retry with a shorter complete decision.'
+        : response.data?.code === 'SHARE_MISMATCH' ? ' Recheck each revenue share against total revenue.'
+        : response.data?.code === 'ALREADY_SUBMITTED' ? ' Finish without sending again.' : '')
+    step.resultSummary = clip(step.resultSummary, 200)
     run.steps.push(step)
     run.messages.push(userText(step.resultSummary))
   }
